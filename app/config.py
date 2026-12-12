@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     enable_local_admin_server: bool = True
 
     default_ai_provider: Literal["gemini", "openai", "deepseek"] = "gemini"
-    default_ai_model_id: str = "gemini-3.8-flash"
+    default_ai_model_id: str = "gemini-3.5-flash-lite"
     default_timezone: str = "Africa/Addis_Ababa"
     log_level: str = "INFO"
     scheduler_poll_interval_seconds: int = Field(default=5, ge=1, le=300)

@@ -13,6 +13,8 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 
+from app.ai.base import provider_failure_hint
+from app.ai.schemas import ProviderFailure
 from app.i18n import get_cached_language, reply_localized, translate, translate_markup
 from app.referrals.models import ReferralCampaignDraft
 from app.referrals.payout_crypto import encrypt_payout_details, mask_payout_details
@@ -1088,11 +1090,21 @@ async def referral_admin_callback(update: Update, context: ContextTypes.DEFAULT_
             await _show_settings(update, context)
         else:
             await _show(update, "This referral menu action expired. Reopen referral management.", _admin_home_keyboard())
+    except ProviderFailure as exc:
+        logger.warning(
+            "Referral campaign content generation failed",
+            extra={
+                "provider": exc.response.provider,
+                "model_id": exc.response.model_id,
+                "error_code": exc.error_code,
+            },
+        )
+        await _show(update, escape(provider_failure_hint(exc)), InlineKeyboardMarkup([_back()]))
     except (ValueError, KeyError, InvalidOperation) as exc:
         await _show(update, escape(str(exc)), InlineKeyboardMarkup([_back()]))
     except Exception as exc:
         logger.exception("Referral administrator action failed", extra={"callback_prefix": data.split(":",2)[:2]})
-        await _show(update, "Referral action failed. Check the database migration and try again.", InlineKeyboardMarkup([_back()]))
+        await _show(update, "This referral action hit an unexpected service error. The details were logged; try again shortly.", InlineKeyboardMarkup([_back()]))
 
 
 def register_referral_handlers(application: Application) -> None:
