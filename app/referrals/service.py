@@ -419,19 +419,23 @@ class ReferralService:
         await self._notify_payment_reward(result)
         return result
 
-    async def confirm_academic_project_payment(self, project_id: UUID, admin_id: int) -> dict[str, Any]:
-        """Atomically confirm an admin-verified project payment and process its referral commission."""
+    async def review_academic_project_payment_receipt(
+        self, project_id: UUID, admin_id: int, decision: str, note: str | None = None,
+    ) -> dict[str, Any]:
+        """Review the customer's receipt image and, on approval, confirm payment atomically."""
         self._require_rewards_enabled()
-        row = result_one(await self.db.rpc("academic_project_confirm_payment", {
+        row = result_one(await self.db.rpc("review_academic_project_payment_receipt", {
             "p_project": str(project_id),
             "p_admin": admin_id,
+            "p_decision": decision,
+            "p_review_note": note,
             "p_max_reward_percentage": str(self.config.max_referral_reward_percentage),
             "p_risk_review_enabled": self.config.referral_risk_review_enabled,
         }))
         if not row or not isinstance(row.get("project"), dict):
-            raise RuntimeError("The database did not return the paid academic project.")
+            raise RuntimeError("The database did not return the project receipt decision.")
         await self._notify_payment_reward(row.get("commission") or {})
-        return row["project"]
+        return row
 
     async def notify_project_payment_reward(self, commission_result: dict[str, Any] | None) -> None:
         """Notify a referrer after a project payment has been committed by SQL."""

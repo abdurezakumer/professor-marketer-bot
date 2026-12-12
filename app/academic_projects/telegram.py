@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 from calendar import month_name, monthrange
 from datetime import date, datetime, timezone
@@ -459,6 +460,11 @@ def _project_dashboard_keyboard(
                          _button("📊 Upload Research Data", f"project:file:{project_id}:research")])
         if project.get("status") == "QUOTED" and not demo_mode:
             rows.append([_button("✅ Accept quotation", f"project:quote:accept:{project_id}"), _button("Decline", f"project:quote:decline:{project_id}")])
+        if project.get("status") == "AWAITING_PAYMENT" and not demo_mode:
+            if project.get("payment_receipt_status") == "PENDING":
+                rows.append([_button("🕓 Receipt pending admin review", "project:noop")])
+            else:
+                rows.append([_button("📷 Upload payment receipt", f"project:payment:upload:{project_id}")])
         if project.get("status") == "DELIVERED":
             rows.append([_button("✅ Accept delivery", f"project:delivery:accept:{project_id}"), _button("🔄 Request revision", f"project:delivery:revision:{project_id}")])
     return InlineKeyboardMarkup(rows)
@@ -544,6 +550,11 @@ async def _show_project_dashboard(
                     logger.info("Project dashboard could not load remaining coin balance", extra={"error_type": type(exc).__name__})
             else:
                 lines.append(f"Quotation: {Decimal(str(project['quoted_amount'])):.2f} {escape(str(project.get('quote_currency') or 'ETB'))}")
+            if project.get("status") == "AWAITING_PAYMENT":
+                receipt_status = str(project.get("payment_receipt_status") or "NOT_SUBMITTED")
+                lines.append(f"Payment receipt: {escape(receipt_status.replace('_', ' ').title())}")
+                if project.get("payment_receipt_note"):
+                    lines.append(f"Admin note: {escape(str(project['payment_receipt_note'])[:300])}")
     if notice:
         lines.insert(0, f"✅ {escape(notice)}")
     await _show(update, context, "\n".join(lines), _project_dashboard_keyboard(
@@ -613,7 +624,14 @@ def _status_keyboard(project: dict[str, Any], role: str, demo_mode: bool = False
         if status in {"SUBMITTED", "UNDER_REVIEW"} and not demo_mode:
             rows.append([_button("💰 Set Quotation", f"project:admin:quote:{project_id}")])
         if status == "AWAITING_PAYMENT" and not demo_mode:
-            rows.append([_button("✅ Mark Payment Received", f"project:admin:paid:{project_id}")])
+            receipt_status = str(project.get("payment_receipt_status") or "NOT_SUBMITTED")
+            if project.get("payment_receipt_file_id"):
+                rows.append([_button("📷 View Receipt", f"project:admin:payreceipt:{project_id}")])
+            if receipt_status == "PENDING":
+                rows.append([
+                    _button("✅ Approve Receipt", f"project:admin:payapprove:{project_id}"),
+                    _button("❌ Reject Receipt", f"project:admin:payreject:{project_id}"),
+                ])
         if status == "PAID":
             rows.append([
                 _button("👥 Offer to Staff", f"project:admin:offer:{project_id}"),
@@ -674,6 +692,11 @@ def _detail_text(project: dict[str, Any], files: list[dict[str, Any]]) -> str:
             )
         else:
             lines.append(f"Quotation: {Decimal(str(project['quoted_amount'])):.2f} {escape(str(project.get('quote_currency') or 'ETB'))}")
+    if project.get("status") == "AWAITING_PAYMENT":
+        receipt_status = str(project.get("payment_receipt_status") or "NOT_SUBMITTED")
+        lines.append(f"Payment receipt: {escape(receipt_status.replace('_', ' ').title())}")
+        if project.get("payment_receipt_note"):
+            lines.append(f"Admin note: {escape(str(project['payment_receipt_note'])[:300])}")
     if project.get("assigned_staff_telegram_user_id"):
         lines.append(f"Assigned staff: <code>{project['assigned_staff_telegram_user_id']}</code>")
     return "\n".join(lines)
@@ -1134,10 +1157,14 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await query.answer("Use academic project menus in a private chat with the bot.", show_alert=True)
         return
     data = query.data or ""
+    parts = data.split(":")
     config = _services(context)["config"]
     if config.demo_mode and (
         data.startswith("project:admin:quote:")
-        or data.startswith("project:admin:paid:")
+        or data.startswith("project:admin:payapprove:")
+        or data.startswith("project:admin:payreject:")
+        or data.startswith("project:admin:payreceipt:")
+        or data.startswith("project:payment:upload:")
         or data.startswith("project:quote:accept:")
         or data.startswith("project:quote:decline:")
     ):
@@ -1152,6 +1179,25 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     context.user_data.pop("wallet_pending", None)
     try:
         if data == "project:noop":
+            return
+        if data.startswith("project:payment:upload:"):
+            if admin:
+                return
+            project_id = _parse_project_id(parts[3])
+            project = await _repo(context).get_for_user(project_id, user.id)
+            if (not project or project.get("status") != "AWAITING_PAYMENT"
+                    or project.get("quoted_amount") is None):
+                await _show(update, context, "This project is not waiting for a quotation payment.", InlineKeyboardMarkup([[_button("My Projects", "project:list")]]))
+                return
+            if project.get("payment_receipt_status") == "PENDING":
+                await _show_project_dashboard(update, context, project, notice="Your receipt is already waiting for admin review.")
+                return
+            context.user_data["academic_project_pending"] = {"kind": "project_payment_receipt", "project_id": project_id}
+            rows = [[_button("Cancel", f"project:open:{project_id}")]]
+            await _show(update, context,
+                f"Upload a clear image of your payment receipt for <b>{escape(str(project['project_code']))}</b>. "
+                f"The quotation is <b>{Decimal(str(project['quoted_amount'])):.2f} ETB</b>. An administrator will review the image and approve or reject it.",
+                InlineKeyboardMarkup(rows))
             return
         if data.startswith("project:month:"):
             parts = data.split(":")
@@ -1401,16 +1447,49 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             context.user_data["academic_project_pending"] = {"kind": "quote", "project_id": project_id}
             await _show(update, context, f"Send the quotation amount in ETB for <code>{escape(str(project['project_code']))}</code> (example: <code>1250</code>).", InlineKeyboardMarkup([[_button("Cancel", f"project:admin:open:{project_id}")]]), parse_mode="HTML")
             return
-        if data.startswith("project:admin:paid:"):
+        if data.startswith("project:admin:payreceipt:"):
+            if not admin:
+                return
+            project_id = _parse_project_id(parts[3])
+            project = await _repo(context).get_for_admin(project_id)
+            if (not project or project.get("status") != "AWAITING_PAYMENT"
+                    or not project.get("payment_receipt_file_id")
+                    or not project.get("payment_receipt_storage_channel_id")
+                    or not project.get("payment_receipt_storage_message_id")):
+                await _show(update, context, "There is no stored receipt image to view for this project.", InlineKeyboardMarkup([[_button("Project", f"project:admin:open:{project_id}")]]))
+                return
+            try:
+                await context.bot.copy_message(
+                    chat_id=update.effective_chat.id,
+                    from_chat_id=int(project["payment_receipt_storage_channel_id"]),
+                    message_id=int(project["payment_receipt_storage_message_id"]),
+                )
+            except (TelegramError, TypeError, ValueError) as exc:
+                logger.warning("Stored project payment receipt could not be copied to admin", extra={"error_type": type(exc).__name__})
+                await context.bot.send_message(chat_id=update.effective_chat.id, text="Telegram could not retrieve the stored receipt image. Check the project storage channel permissions.")
+            else:
+                try:
+                    await _repo(context).record_event(project_id, user.id, "PAYMENT_RECEIPT_OPENED_BY_ADMIN", {})
+                except Exception as exc:
+                    logger.info("Opening project receipt was not recorded", extra={"error_type": type(exc).__name__})
+            return
+        if data.startswith("project:admin:payapprove:") or data.startswith("project:admin:payreject:"):
             if not admin:
                 return
             project_id = _parse_project_id(parts[3])
             current = await _repo(context).get_for_admin(project_id)
-            if not current or current.get("status") != "AWAITING_PAYMENT":
+            if (not current or current.get("status") != "AWAITING_PAYMENT"
+                    or current.get("payment_receipt_status") != "PENDING"
+                    or not current.get("payment_receipt_file_id")):
                 return
-            project = await _services(context)["referrals"].confirm_academic_project_payment(project_id, user.id)
+            decision = "APPROVE" if data.startswith("project:admin:payapprove:") else "REJECT"
+            result = await _services(context)["referrals"].review_academic_project_payment_receipt(project_id, user.id, decision)
+            project = result.get("project") if isinstance(result, dict) else None
             if project:
-                await _notify_customer(context, project, f"Payment for project <b>{escape(project['project_code'])}</b> was marked received by an administrator.")
+                if decision == "APPROVE":
+                    await _notify_customer(context, project, f"Payment receipt for project <b>{escape(project['project_code'])}</b> was approved. Your project can now be assigned to the team.")
+                else:
+                    await _notify_customer(context, project, f"Payment receipt for project <b>{escape(project['project_code'])}</b> was rejected. Please upload a clear image of a valid receipt to submit it again.")
                 await _admin_project_detail(update, context, project)
             return
         if data.startswith("project:admin:assign:"):
@@ -1872,8 +1951,10 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             if action == "accept":
                 project = await _repo(context).update_admin(project_id, {"status": "AWAITING_PAYMENT"}, user.id, "QUOTE_ACCEPTED")
                 if project:
-                    await _notify_admins(context, f"Customer accepted the quotation for <code>{escape(project['project_code'])}</code>. Verify payment through your normal process.", InlineKeyboardMarkup([[_button("Open Project", f"project:admin:open:{project_id}")]]))
-                    await _notify_customer(context, project, "Thanks. The quotation was accepted. An administrator will confirm payment and start the project.")
+                    await _notify_admins(context,
+                        f"Customer accepted the quotation for <code>{escape(project['project_code'])}</code>. They must upload a receipt image for manual review.",
+                        InlineKeyboardMarkup([[_button("Open Project", f"project:admin:open:{project_id}")]]))
+                    await _notify_customer(context, project, "Thanks. The quotation was accepted. Upload a payment receipt image so an administrator can review it.")
             else:
                 project = await _repo(context).update_admin(project_id, {"status": "CANCELLED"}, user.id, "QUOTE_DECLINED")
                 if project:
@@ -1930,7 +2011,7 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await _show(update, context, "That project action expired. Reopen the project menu and try again.", InlineKeyboardMarkup([[_button("My Projects", "project:list")]]))
     except Exception as exc:
         logger.exception("Academic project action failed", extra={"error_type": type(exc).__name__})
-        message = "The project feature is unavailable. Confirm migrations 007, 008, 012, 013, and 014 have been applied, then try again."
+        message = "The project feature is unavailable. Confirm migrations 007, 008, 012, 013, 014, 017, and 018 have been applied, then try again."
         await _show(update, context, message, InlineKeyboardMarkup([[_button("Main Dashboard", "user:main")]]), parse_mode=None)
 
 
@@ -1950,6 +2031,10 @@ async def project_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
     kind = pending.get("kind")
     raw = (message.text or "").strip()
     project_id = str(pending.get("project_id") or "")
+    if kind == "project_payment_receipt":
+        await reply_localized(message, "This payment needs a receipt image. Text, SMS messages, and transaction IDs cannot be used; upload a photo or an image file.", user.id,
+            reply_markup=InlineKeyboardMarkup([[_button("Cancel", f"project:open:{project_id}")]]))
+        return True
     try:
         if kind == "register_staff":
             if user.id not in _services(context)["config"].admin_ids:
@@ -2225,8 +2310,8 @@ async def project_file_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
     try:
         storage_chat: int | str = int(storage_channel) if storage_channel.lstrip("-").isdigit() else storage_channel
         channel_chat = await context.bot.get_chat(storage_chat)
-        if str(channel_chat.type) != "channel":
-            await reply_localized(message, "The configured project file destination is not a Telegram channel. Please contact support.", user.id,
+        if str(channel_chat.type) != "channel" or channel_chat.username:
+            await reply_localized(message, "The configured project file destination must be a private Telegram channel. Please contact support.", user.id,
                 reply_markup=_file_retry_keyboard(pending))
             return
         caption = (
@@ -2303,6 +2388,145 @@ async def project_file_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
         project = await _repo(context).get_for_user(project_id, user.id)
         if project:
             await _show_project_dashboard(update, context, project, notice=f"File received: {file_name}.")
+
+
+async def project_payment_receipt_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    pending = context.user_data.get("academic_project_pending")
+    message = update.effective_message
+    user = update.effective_user
+    if not isinstance(pending, dict) or pending.get("kind") != "project_payment_receipt" or not message or not user:
+        return
+    if not update.effective_chat or update.effective_chat.type != "private":
+        return
+
+    project_id = str(pending.get("project_id") or "")
+    retry_keyboard = InlineKeyboardMarkup([[_button("Cancel", f"project:open:{project_id}")]])
+    file_id: str | None = None
+    file_size: int | None = None
+    if message.photo:
+        photo = message.photo[-1]
+        file_id, file_size = photo.file_id, photo.file_size
+    elif message.document and str(message.document.mime_type or "").lower().startswith("image/"):
+        file_id, file_size = message.document.file_id, message.document.file_size
+    if not file_id:
+        await reply_localized(message, "Please upload a receipt image as a photo or image file. Text and transaction IDs are not accepted.", user.id,
+            reply_markup=retry_keyboard)
+        return
+    if file_size and file_size > 10 * 1024 * 1024:
+        await reply_localized(message, "The receipt image is over 10 MB. Upload a smaller image.", user.id,
+            reply_markup=retry_keyboard)
+        return
+
+    project = await _repo(context).get_for_user(project_id, user.id)
+    if not project or project.get("status") != "AWAITING_PAYMENT":
+        context.user_data.pop("academic_project_pending", None)
+        await reply_localized(message, "This project is no longer waiting for a quotation payment.", user.id,
+            reply_markup=InlineKeyboardMarkup([[_button("My Projects", "project:list")]]))
+        return
+    if project.get("payment_receipt_status") == "PENDING":
+        context.user_data.pop("academic_project_pending", None)
+        await reply_localized(message, "A receipt image for this project is already waiting for admin review.", user.id,
+            reply_markup=InlineKeyboardMarkup([[_button("Open Project", f"project:open:{project_id}")]]))
+        return
+
+    try:
+        telegram_file = await context.bot.get_file(file_id)
+        image_bytes = bytes(await telegram_file.download_as_bytearray())
+    except Exception as exc:
+        logger.info("Project payment receipt image could not be downloaded", extra={"error_type": type(exc).__name__})
+        await reply_localized(message, "I couldn't read that image. Please upload the receipt image again.", user.id,
+            reply_markup=retry_keyboard)
+        return
+    if not image_bytes or len(image_bytes) > 10 * 1024 * 1024:
+        await reply_localized(message, "The receipt image must be smaller than 10 MB. Upload a smaller image.", user.id,
+            reply_markup=retry_keyboard)
+        return
+
+    storage_channel = _services(context)["config"].project_storage_channel_id.strip()
+    if not storage_channel:
+        await reply_localized(message, "Project receipt storage is not configured. Please contact support before retrying.", user.id,
+            reply_markup=retry_keyboard)
+        return
+    copied = None
+    channel_chat = None
+    try:
+        storage_chat: int | str = int(storage_channel) if storage_channel.lstrip("-").isdigit() else storage_channel
+        channel_chat = await context.bot.get_chat(storage_chat)
+        if str(channel_chat.type) != "channel" or channel_chat.username:
+            await reply_localized(message, "The configured project file destination must be a private Telegram channel. Please contact support.", user.id,
+                reply_markup=retry_keyboard)
+            return
+        caption = (
+            f"PROJECT PAYMENT RECEIPT: {escape(str(project.get('project_code') or ''))}\n"
+            f"QUOTED AMOUNT: {Decimal(str(project['quoted_amount'])):.2f} {escape(str(project.get('quote_currency') or 'ETB'))}\n"
+            f"UPLOADED BY TELEGRAM USER: {user.id}"
+        )
+        copied = await context.bot.copy_message(
+            chat_id=channel_chat.id, from_chat_id=message.chat_id, message_id=message.message_id,
+            caption=caption, parse_mode="HTML",
+        )
+    except TelegramError as exc:
+        logger.warning("Project payment receipt could not be stored in the configured channel", extra={"error_type": type(exc).__name__})
+        await reply_localized(message, "Telegram could not store this receipt in the project channel. Please retry shortly.", user.id,
+            reply_markup=retry_keyboard)
+        return
+
+    fingerprint = hashlib.sha256(image_bytes).hexdigest()
+    try:
+        result = await _repo(context).submit_payment_receipt(
+            project_id, user.id, file_id, fingerprint, int(channel_chat.id), int(copied.message_id),
+        )
+    except Exception as exc:
+        logger.warning("Project payment receipt could not be recorded", extra={"error_type": type(exc).__name__})
+        try:
+            await context.bot.delete_message(chat_id=channel_chat.id, message_id=copied.message_id)
+        except TelegramError:
+            pass
+        await reply_localized(message, "I couldn't record the receipt. It has not been approved; please retry the upload.", user.id,
+            reply_markup=retry_keyboard)
+        return
+
+    outcome = str(result.get("outcome") or "")
+    if outcome == "DUPLICATE_RECEIPT":
+        try:
+            await context.bot.delete_message(chat_id=channel_chat.id, message_id=copied.message_id)
+        except TelegramError:
+            pass
+        context.user_data.pop("academic_project_pending", None)
+        await reply_localized(message, "This exact receipt image was already used for a payment. Upload a different receipt image.", user.id,
+            reply_markup=InlineKeyboardMarkup([[_button("Upload Receipt", f"project:payment:upload:{project_id}")], [_button("Project", f"project:open:{project_id}")]]))
+        return
+    if outcome == "RECEIPT_ALREADY_PENDING":
+        try:
+            await context.bot.delete_message(chat_id=channel_chat.id, message_id=copied.message_id)
+        except TelegramError:
+            pass
+        context.user_data.pop("academic_project_pending", None)
+        await reply_localized(message, "A receipt image for this project is already waiting for admin review.", user.id,
+            reply_markup=InlineKeyboardMarkup([[_button("Open Project", f"project:open:{project_id}")]]))
+        return
+    if outcome != "RECEIPT_PENDING" or not isinstance(result.get("project"), dict):
+        try:
+            await context.bot.delete_message(chat_id=channel_chat.id, message_id=copied.message_id)
+        except TelegramError:
+            pass
+        await reply_localized(message, "The receipt was stored but its review request could not be completed. Please try again.", user.id,
+            reply_markup=retry_keyboard)
+        return
+
+    context.user_data.pop("academic_project_pending", None)
+    project = result["project"]
+    amount = Decimal(str(project["quoted_amount"]))
+    admin_notice = (
+        f"📷 <b>Project payment receipt pending review</b>\n"
+        f"Project: <code>{escape(str(project.get('project_code') or ''))}</code>\n"
+        f"Quoted amount: <b>{amount:.2f} {escape(str(project.get('quote_currency') or 'ETB'))}</b>\n"
+        f"Customer Telegram ID: <code>{user.id}</code>\n"
+        "Open the project to view the image from the private storage channel. Verify receiver Abedurazak Umer Imam, payment within 72 hours, and an amount that covers the quotation."
+    )
+    keyboard = InlineKeyboardMarkup([[_button("Open Project", f"project:admin:open:{project_id}")]])
+    await _notify_admins(context, admin_notice, keyboard)
+    await _show_project_dashboard(update, context, project, notice="Receipt image saved. An administrator will review it; no work starts until approval.")
 
 
 def register_academic_project_handlers(application: Application) -> None:

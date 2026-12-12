@@ -167,6 +167,19 @@ class AcademicProjectRepository:
             "p_risk_review_enabled": risk_review_enabled,
         })) or {"outcome": "NOT_FOUND"}
 
+    async def submit_payment_receipt(
+        self, project_id: str, telegram_user_id: int, receipt_file_id: str, fingerprint: str,
+        storage_channel_id: int, storage_message_id: int,
+    ) -> dict[str, Any]:
+        return result_one(await self.db.rpc("submit_academic_project_payment_receipt", {
+            "p_project": project_id,
+            "p_telegram_user_id": telegram_user_id,
+            "p_receipt_file_id": receipt_file_id,
+            "p_receipt_fingerprint": fingerprint,
+            "p_storage_channel_id": storage_channel_id,
+            "p_storage_message_id": storage_message_id,
+        })) or {"outcome": "NOT_FOUND"}
+
     async def take_as_admin(self, project_id: str, admin_id: int) -> dict[str, Any]:
         return result_one(await self.db.rpc("admin_take_academic_project", {
             "p_project": project_id,
