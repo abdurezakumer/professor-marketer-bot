@@ -26,20 +26,26 @@ class SystemCoinWalletService:
         ))
         return Decimal(str((row or {}).get("balance") or 0))
 
-    async def requests_for_user(self, telegram_user_id: int, limit: int = 5) -> list[dict[str, Any]]:
+    async def requests_for_user(self, telegram_user_id: int, page: int = 0, page_size: int = 5) -> list[dict[str, Any]]:
+        page = max(0, min(int(page), 10_000))
+        page_size = max(1, min(int(page_size), 20))
+        first = page * page_size
         return result_rows(await self.db.execute(
             self.db.client.table("system_coin_topup_requests")
             .select("id,amount,status,review_note,created_at,decided_at,payment_provider,payment_verification_status,payment_amount_etb,payment_transaction_at,payment_payer_name,payment_expected_amount_etb,payment_base_amount_etb,coin_discount_percent,coin_discount_code")
             .eq("telegram_user_id", telegram_user_id)
-            .order("created_at", desc=True).limit(max(1, min(limit, 20)))
+            .order("created_at", desc=True).range(first, first + page_size)
         ))
 
-    async def ledger_for_user(self, telegram_user_id: int, limit: int = 10) -> list[dict[str, Any]]:
+    async def ledger_for_user(self, telegram_user_id: int, page: int = 0, page_size: int = 5) -> list[dict[str, Any]]:
+        page = max(0, min(int(page), 10_000))
+        page_size = max(1, min(int(page_size), 20))
+        first = page * page_size
         return result_rows(await self.db.execute(
             self.db.client.table("system_coin_ledger")
             .select("amount,balance_after,entry_type,note,created_at")
             .eq("telegram_user_id", telegram_user_id)
-            .order("created_at", desc=True).limit(max(1, min(limit, 20)))
+            .order("created_at", desc=True).range(first, first + page_size)
         ))
 
     async def create_topup_request(
@@ -150,12 +156,15 @@ class SystemCoinWalletService:
             raise RuntimeError("The database did not end the discount session.")
         return result
 
-    async def pending_requests(self, limit: int = 20) -> list[dict[str, Any]]:
+    async def pending_requests(self, page: int = 0, page_size: int = 20) -> list[dict[str, Any]]:
+        page = max(0, min(int(page), 10_000))
+        page_size = max(1, min(int(page_size), 50))
+        first = page * page_size
         return result_rows(await self.db.execute(
             self.db.client.table("system_coin_topup_requests")
             .select("id,telegram_user_id,amount,payment_details,status,created_at,payment_provider,payment_transaction_id,payment_receipt_file_id,payment_receipt_storage_channel_id,payment_receipt_storage_message_id,payment_verification_status,payment_verification_details,payment_amount_etb,payment_expected_amount_etb,payment_base_amount_etb,coin_discount_percent,coin_discount_code,payment_currency,payment_transaction_at,payment_payer_name,payment_receiver_name,payment_receiver_account")
             .eq("status", "PENDING")
-            .order("created_at", desc=False).limit(max(1, min(limit, 50)))
+            .order("created_at", desc=False).range(first, first + page_size)
         ))
 
     async def topup_request(self, request_id: UUID) -> dict[str, Any] | None:

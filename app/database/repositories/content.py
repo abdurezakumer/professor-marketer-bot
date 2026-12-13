@@ -75,10 +75,14 @@ class ContentRepository:
         )
         return result_one(result)
 
-    async def revisions(self, post_id: UUID) -> list[dict[str, Any]]:
+    async def revisions(self, post_id: UUID, page: int = 0, page_size: int = 8) -> list[dict[str, Any]]:
+        page = max(0, min(int(page), 10_000))
+        page_size = max(1, min(int(page_size), 50))
+        first = page * page_size
         result = await self.db.execute(
             self.db.client.table("content_revisions").select("revision_number,revision_reason,provider_key,model_id,created_at")
             .eq("content_post_id", str(post_id)).order("revision_number")
+            .range(first, first + page_size)
         )
         return result_rows(result)
 

@@ -41,7 +41,7 @@ async def _show(update: Update, text: str, keyboard: InlineKeyboardMarkup | None
 
 def _wallet_keyboard(demo_mode: bool = False) -> InlineKeyboardMarkup:
     rows = [] if demo_mode else [[_button("➕ Top Up Coins", "wallet:topup")]]
-    rows.append([_button("Main Dashboard", "user:main")])
+    rows.append([_button("🏠 Main Dashboard", "user:main")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -92,10 +92,13 @@ async def show_user_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not user:
         return
     service = _services(context)["wallet"]
+    topups_page = max(0, int(context.user_data.get("wallet_topups_page", 0)))
+    activity_page = max(0, int(context.user_data.get("wallet_activity_page", 0)))
+    page_size = 5
     try:
         balance = await service.balance(user.id)
-        requests = await service.requests_for_user(user.id)
-        ledger = await service.ledger_for_user(user.id)
+        requests_page = await service.requests_for_user(user.id, topups_page, page_size)
+        ledger_page = await service.ledger_for_user(user.id, activity_page, page_size)
     except Exception as exc:
         logger.warning("System coin wallet is unavailable", extra={"error_type": type(exc).__name__})
         await _show(
@@ -106,15 +109,24 @@ async def show_user_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
 
     demo_mode = _services(context)["config"].demo_mode
-    lines = [f"<b>💼 System Coin Wallet</b>\nBalance: <b>{balance:.2f} coins</b>"]
+    requests = requests_page[:page_size]
+    ledger = ledger_page[:page_size]
+    lines = [
+        "<b>💼 SYSTEM COIN WALLET</b>",
+        "<i>Your balance, top-ups, and account activity</i>",
+        "",
+        "<b>🪙 AVAILABLE BALANCE</b>",
+        f"<b>{balance:,.2f} coins</b>",
+    ]
     if demo_mode:
-        lines.append("\nTop-ups are disabled in this free personal demo.")
+        lines.append("\n<i>Top-ups are paused in this demo.</i>")
     if requests:
-        lines.append("\n<b>Recent top-ups</b>")
-        for request in requests[:5]:
+        lines.extend(["", f"<b>🧾 TOP-UPS · PAGE {topups_page + 1}</b>"])
+        for request in requests:
             status = str(request.get("status") or "PENDING").replace("_", " ").title()
             date = str(request.get("created_at") or "")[:10]
-            lines.append(f"• {Decimal(str(request.get('amount') or 0)):.2f} coins · {escape(status)} · {escape(date)}")
+            status_icon = "🟡" if status.casefold() in {"pending", "under review"} else "✅" if status.casefold() == "approved" else "⚪"
+            lines.append(f"{status_icon} <b>{Decimal(str(request.get('amount') or 0)):,.2f} coins</b> · {escape(status)} · {escape(date)}")
             if request.get("coin_discount_code"):
                 lines.append(f"  Promo {escape(str(request['coin_discount_code']))} · {Decimal(str(request.get('coin_discount_percent') or 0)):.2f}% off · paid {Decimal(str(request.get('payment_expected_amount_etb') or 0)):.2f} ETB")
             if request.get("payment_provider"):
@@ -127,12 +139,30 @@ async def show_user_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             if request.get("review_note"):
                 lines.append(f"  {escape(str(request['review_note'])[:200])}")
     if ledger:
-        lines.append("\n<b>Recent wallet activity</b>")
-        for entry in ledger[:5]:
+        lines.extend(["", f"<b>📜 ACCOUNT ACTIVITY · PAGE {activity_page + 1}</b>"])
+        for entry in ledger:
             label = str(entry.get("entry_type") or "ACTIVITY").replace("_", " ").title()
             date = str(entry.get("created_at") or "")[:10]
-            lines.append(f"• {escape(label)} · {Decimal(str(entry.get('amount') or 0)):+.2f} · {escape(date)}")
-    await _show(update, "\n".join(lines), _wallet_keyboard(demo_mode))
+            lines.append(f"🔹 {escape(label)} · <b>{Decimal(str(entry.get('amount') or 0)):+,.2f}</b> · {escape(date)}")
+    if not requests and not ledger:
+        lines.extend(["", "<i>No wallet activity yet. Your transactions will appear here.</i>"])
+
+    rows = list(_wallet_keyboard(demo_mode).inline_keyboard)
+    if topups_page or len(requests_page) > page_size:
+        navigation: list[InlineKeyboardButton] = []
+        if topups_page:
+            navigation.append(_button("‹ Top-ups", f"wallet:page:topups:{topups_page - 1}"))
+        if len(requests_page) > page_size:
+            navigation.append(_button("Top-ups ›", f"wallet:page:topups:{topups_page + 1}"))
+        rows.insert(-1, navigation)
+    if activity_page or len(ledger_page) > page_size:
+        navigation = []
+        if activity_page:
+            navigation.append(_button("‹ Activity", f"wallet:page:activity:{activity_page - 1}"))
+        if len(ledger_page) > page_size:
+            navigation.append(_button("Activity ›", f"wallet:page:activity:{activity_page + 1}"))
+        rows.insert(-1, navigation)
+    await _show(update, "\n".join(lines), InlineKeyboardMarkup(rows))
 
 
 async def wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -162,6 +192,16 @@ async def wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     await query.answer()
     if data == "wallet:home":
         context.user_data.pop("wallet_pending", None)
+        context.user_data.pop("wallet_topups_page", None)
+        context.user_data.pop("wallet_activity_page", None)
+        await show_user_wallet(update, context)
+    elif data.startswith("wallet:page:topups:") or data.startswith("wallet:page:activity:"):
+        _, _, kind, raw_page = data.split(":", 3)
+        try:
+            page = max(0, min(int(raw_page), 10_000))
+        except ValueError:
+            page = 0
+        context.user_data[f"wallet_{kind}_page"] = page
         await show_user_wallet(update, context)
     elif data == "wallet:topup":
         context.user_data["wallet_pending"] = {"kind": "topup_package"}
@@ -470,16 +510,30 @@ async def wallet_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         context.user_data.pop("wallet_admin_discount_pending", None)
     service = _services(context)["wallet"]
     try:
-        if data == "walletadmin:home":
-            requests = await service.pending_requests()
+        if data == "walletadmin:home" or data.startswith("walletadmin:home:"):
+            try:
+                page = int(data.rsplit(":", 1)[1]) if data != "walletadmin:home" else 0
+            except ValueError:
+                page = 0
+            page = max(0, page)
+            page_size = 20
+            request_page = await service.pending_requests(page, page_size)
+            requests = request_page[:page_size]
             rows = [[_button(f"Review {Decimal(str(row['amount'])):.2f} · user {row['telegram_user_id']}", f"walletadmin:review:{row['id']}")] for row in requests]
             if not requests:
-                rows.append([_button("Refresh", "walletadmin:home")])
-                text = "<b>System Coin Top-Ups</b>\nNo pending top-up requests."
+                rows.append([_button("🔄 Refresh Queue", f"walletadmin:home:{page}")])
+                text = f"<b>🪙 SYSTEM COIN TOP-UPS · PAGE {page + 1}</b>\n\n✅ No pending receipt reviews."
             else:
-                text = f"<b>System Coin Top-Ups</b>\n{len(requests)} pending request(s). Review payment details before approval."
-            rows.append([_button("Coin Discounts", "walletadmin:discounts")])
-            rows.append([_button("Admin Dashboard", "mkt:main")])
+                text = f"<b>🪙 SYSTEM COIN TOP-UPS · PAGE {page + 1}</b>\n\n🕓 <b>{len(requests)} receipt(s)</b> shown. Open a request to inspect its receipt before approving."
+            navigation: list[InlineKeyboardButton] = []
+            if page > 0:
+                navigation.append(_button("‹ Previous", f"walletadmin:home:{page - 1}"))
+            if len(request_page) > page_size:
+                navigation.append(_button("Next ›", f"walletadmin:home:{page + 1}"))
+            if navigation:
+                rows.append(navigation)
+            rows.append([_button("🎟 Coin Discounts", "walletadmin:discounts")])
+            rows.append([_button("👑 Admin Dashboard", "mkt:main")])
             await _show(update, text, InlineKeyboardMarkup(rows))
         elif data == "walletadmin:discounts" or data.startswith("walletadmin:discounts:"):
             try:
@@ -615,8 +669,9 @@ async def show_discount_sessions(
 ) -> None:
     service = _services(context)["wallet"]
     page_size = 8
-    sessions = await service.list_discount_sessions(page, page_size)
-    lines = ["<b>🪙 Coin discount sessions</b>", "Create a code here or from the Admin Mini App. Active codes stay valid until ended."]
+    session_page = await service.list_discount_sessions(page, page_size + 1)
+    sessions = session_page[:page_size]
+    lines = [f"<b>🎟 PREMIUM COIN DISCOUNTS · PAGE {page + 1}</b>", "<i>Manage promotional sessions and AI-written campaign drafts.</i>"]
     if notice:
         lines.extend(["", escape(notice)])
     if sessions:
@@ -634,19 +689,19 @@ async def show_discount_sessions(
         session_id = str(session["id"])
         code = str(session.get("promo_code") or "coin discount")
         if session.get("status") == "ACTIVE":
-            rows.append([_button(f"End {code}"[:60], f"walletadmin:discount_end:{session_id}")])
+            rows.append([_button(f"🛑 End {code}"[:60], f"walletadmin:discount_end:{session_id}")])
         if session.get("content_post_id"):
-            rows.append([_button(f"Review promo draft · {code}"[:60], f"mkt:post:{session['content_post_id']}")])
+            rows.append([_button(f"📝 Review draft · {code}"[:60], f"mkt:post:{session['content_post_id']}")])
     pager: list[InlineKeyboardButton] = []
     if page > 0:
         pager.append(_button("‹ Previous", f"walletadmin:discounts:{page - 1}"))
-    if len(sessions) == page_size:
+    if len(session_page) > page_size:
         pager.append(_button("Next ›", f"walletadmin:discounts:{page + 1}"))
     if pager:
         rows.append(pager)
     rows.extend([
-        [_button("Pending Top-Ups", "walletadmin:home")],
-        [_button("Admin Dashboard", "mkt:main")],
+        [_button("🪙 Pending Top-Ups", "walletadmin:home")],
+        [_button("👑 Admin Dashboard", "mkt:main")],
     ])
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(rows))
 

@@ -62,10 +62,10 @@ def _prefs_keyboard(preferences: dict[str, Any], language_code: str = "en") -> I
     marketing = bool(preferences.get("marketing_messages_enabled", False))
     feedback = bool(preferences.get("feedback_requests_enabled", True))
     return InlineKeyboardMarkup([
-        [_button(f"Promotional messages: {'On' if marketing else 'Off'}", f"crm:setpref:MARKETING:{int(not marketing)}")],
-        [_button(f"Feedback requests: {'On' if feedback else 'Off'}", f"crm:setpref:FEEDBACK:{int(not feedback)}")],
-        [_button(f"Language: {'Amharic' if language_code == 'am' else 'English'}", "crm:language")],
-        [_button("Main Dashboard", "user:main")],
+        [_button(f"📣 Promotions: {'On' if marketing else 'Off'}", f"crm:setpref:MARKETING:{int(not marketing)}")],
+        [_button(f"⭐ Feedback requests: {'On' if feedback else 'Off'}", f"crm:setpref:FEEDBACK:{int(not feedback)}")],
+        [_button(f"🌐 Language: {'Amharic' if language_code == 'am' else 'English'}", "crm:language")],
+        [_button("🏠 Main Dashboard", "user:main")],
     ])
 
 
@@ -87,13 +87,13 @@ async def customer_preferences_command(update: Update, context: ContextTypes.DEF
 
 def _admin_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [_button("Customer overview", "crma:analytics"), _button("Search customers", "crma:search")],
-        [_button("New leads", "crma:customers:NEW_LEAD:0"), _button("Active customers", "crma:customers:ACTIVE_CUSTOMER:0")],
-        [_button("Repeat customers", "crma:customers:REPEAT_CUSTOMER:0"), _button("Inactive customers", "crma:customers:INACTIVE_CUSTOMER:0")],
-        [_button("Register order", "crma:create_order"), _button("Open complaints", "crma:complaints:OPEN:0")],
-        [_button("Feedback", "crma:feedback:0"), _button("Academic outcomes", "crma:outcomes:0")],
-        [_button("Follow-up queue", "crma:queue:ALL:0"), _button("Follow-up settings", "crma:settings")],
-        [_button("Back to /admin", "mkt:main")],
+        [_button("📊 Customer Insights", "crma:analytics"), _button("🔎 Search Customers", "crma:search")],
+        [_button("🆕 New Leads", "crma:customers:NEW_LEAD:0"), _button("💎 Active Customers", "crma:customers:ACTIVE_CUSTOMER:0")],
+        [_button("🔁 Repeat Customers", "crma:customers:REPEAT_CUSTOMER:0"), _button("🌙 Inactive Customers", "crma:customers:INACTIVE_CUSTOMER:0")],
+        [_button("🧾 Register Order", "crma:create_order"), _button("🚩 Open Complaints", "crma:complaints:OPEN:0")],
+        [_button("⭐ Feedback", "crma:feedback:0"), _button("🎓 Academic Outcomes", "crma:outcomes:0")],
+        [_button("📬 Follow-up Queue", "crma:queue:ALL:0"), _button("⚙️ Follow-up Settings", "crma:settings")],
+        [_button("👑 Admin Dashboard", "mkt:main")],
     ])
 
 
@@ -102,7 +102,7 @@ async def crm_admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
     context.user_data.pop("crm_pending", None)
     context.user_data.pop("pending_action", None)
-    await _show(update, "<b>CRM &amp; Customers</b>\nCustomer and order records are private to administrators.", _admin_keyboard())
+    await _show(update, "<b>💎 CRM &amp; CUSTOMER SUITE</b>\n<i>Private customer care and workflow management</i>\n\n━━━━━━━━━━━━━━\nChoose a workspace below.", _admin_keyboard())
 
 
 async def _customers(update: Update, context: ContextTypes.DEFAULT_TYPE, lifecycle: str | None, page: int, query: str | None = None) -> None:
@@ -111,12 +111,16 @@ async def _customers(update: Update, context: ContextTypes.DEFAULT_TYPE, lifecyc
     for row in rows:
         name = str(row.get("display_name") or "Customer")[:28]
         buttons.append([_button(f"{name} · {row.get('lifecycle_status', 'NEW_LEAD')}", f"crma:customer:{row['id']}")])
+    navigation = []
     if page:
-        buttons.append([_button("Previous", f"crma:customers:{lifecycle or 'ALL'}:{page-1}")])
+        navigation.append(_button("‹ Previous", f"crma:customers:{lifecycle or 'ALL'}:{page-1}"))
     if (page + 1) * 8 < count:
-        buttons.append([_button("Next", f"crma:customers:{lifecycle or 'ALL'}:{page+1}")])
-    buttons.append([_button("CRM menu", "crma:home")])
-    text = f"<b>Customers</b> · {count} matching\nPage {page + 1}"
+        navigation.append(_button("Next ›", f"crma:customers:{lifecycle or 'ALL'}:{page+1}"))
+    if navigation:
+        buttons.append(navigation)
+    buttons.append([_button("💎 CRM Dashboard", "crma:home")])
+    page_count = max(1, (count + 7) // 8)
+    text = f"<b>👥 CUSTOMERS</b> · {count} matching\n<i>Page {page + 1} of {page_count}</i>"
     if not rows:
         text += "\nNo customer records match. Customers are added when they use /start."
     await _show(update, text, InlineKeyboardMarkup(buttons))
@@ -132,12 +136,12 @@ async def _customer(update: Update, context: ContextTypes.DEFAULT_TYPE, customer
     username = row.get("telegram_username")
     orders = row.get("orders") or []
     lines = [
-        f"<b>{name}</b> · <code>{row.get('telegram_user_id')}</code>",
+        f"<b>👤 {name}</b> · <code>{row.get('telegram_user_id')}</code>",
         f"@{escape(str(username))}" if username else "No Telegram username",
-        f"Lifecycle: {escape(str(row.get('lifecycle_status')))} · Orders: {row.get('submitted_order_count', 0)} submitted / {row.get('completed_order_count', 0)} delivered",
-        f"Source: {escape(str(row.get('acquisition_source')))} · Last interaction: {escape(_local_time(row.get('last_interaction_at'), timezone_name))}",
-        f"Feedback: {escape(str(row.get('feedback_status')))} · Referral campaign: {escape(str(row.get('referral_campaign_id') or 'none'))}",
-        "", "<b>Order history</b>",
+        f"\n<b>✦ CUSTOMER PROFILE</b>\nLifecycle: {escape(str(row.get('lifecycle_status')))} · Orders: {row.get('submitted_order_count', 0)} submitted / {row.get('completed_order_count', 0)} delivered",
+        f"\n📍 Source: {escape(str(row.get('acquisition_source')))} · Last interaction: {escape(_local_time(row.get('last_interaction_at'), timezone_name))}",
+        f"⭐ Feedback: {escape(str(row.get('feedback_status')))} · Referral campaign: {escape(str(row.get('referral_campaign_id') or 'none'))}",
+        "", "<b>🧾 ORDER HISTORY</b>",
     ]
     buttons: list[list[InlineKeyboardButton]] = []
     for order in orders[:8]:
@@ -193,25 +197,30 @@ async def _queue(update: Update, context: ContextTypes.DEFAULT_TYPE, status: str
     rows = await _crm(context).followup_queue(status=None if status == "ALL" else status, page=page)
     timezone_name = await _business_timezone(context)
     buttons = []
-    lines = [f"<b>Follow-up queue · {escape(status.title())}</b>"]
+    lines = [f"<b>📬 FOLLOW-UP QUEUE · {escape(status.title())}</b>", f"<i>Page {page + 1}</i>"]
     for row in rows:
         lines.append(f"{escape(str(row.get('follow_up_type')))} · {escape(str(row.get('status')))} · {escape(_local_time(row.get('scheduled_at'), timezone_name))} · attempts {row.get('attempt_count')}")
         if row.get("status") == "SCHEDULED":
             buttons.append([_button(f"Cancel {str(row.get('follow_up_type'))[:24]}", f"crma:cancel:{row['id']}" )])
     if not rows:
         lines.append("No scheduled follow-ups.")
+    navigation = []
+    if page:
+        navigation.append(_button("‹ Previous", f"crma:queue:{status}:{page-1}"))
     if len(rows) == 8:
-        buttons.append([_button("Next page", f"crma:queue:{status}:{page+1}")])
-    buttons.append([_button("All", "crma:queue:ALL:0"), _button("Scheduled", "crma:queue:SCHEDULED:0")])
-    buttons.append([_button("Failed", "crma:queue:FAILED:0"), _button("Uncertain", "crma:queue:RECONCILIATION:0")])
-    buttons.append([_button("Sent", "crma:queue:SENT:0"), _button("CRM menu", "crma:home")])
+        navigation.append(_button("Next ›", f"crma:queue:{status}:{page+1}"))
+    if navigation:
+        buttons.append(navigation)
+    buttons.append([_button("📋 All", "crma:queue:ALL:0"), _button("⏰ Scheduled", "crma:queue:SCHEDULED:0")])
+    buttons.append([_button("⚠️ Failed", "crma:queue:FAILED:0"), _button("🔎 Uncertain", "crma:queue:RECONCILIATION:0")])
+    buttons.append([_button("✅ Sent", "crma:queue:SENT:0"), _button("💎 CRM", "crma:home")])
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(buttons))
 
 
 async def _complaints(update: Update, context: ContextTypes.DEFAULT_TYPE, status: str, page: int = 0) -> None:
     rows = await _crm(context).complaints(status=status if status != "ALL" else None, page=page)
     buttons = []
-    lines = [f"<b>{escape(status.title())} complaints</b>"]
+    lines = [f"<b>🚩 {escape(status.title())} COMPLAINTS</b>", f"<i>Page {page + 1}</i>"]
     for row in rows:
         lines.append(f"<code>{str(row['id'])[:8]}</code> · customer <code>{str(row['customer_id'])[:8]}</code> · {escape(str(row.get('description',''))[:240])}")
         if row.get("status") == "OPEN":
@@ -222,11 +231,16 @@ async def _complaints(update: Update, context: ContextTypes.DEFAULT_TYPE, status
             buttons.append([_button(f"Close {str(row['id'])[:8]}", f"crma:complaint:{row['id']}:CLOSED")])
     if not rows:
         lines.append("No complaints in this view.")
+    navigation = []
+    if page:
+        navigation.append(_button("‹ Previous", f"crma:complaints:{status}:{page-1}"))
     if len(rows) == 8:
-        buttons.append([_button("Next page", f"crma:complaints:{status}:{page+1}")])
-    buttons.append([_button("Open", "crma:complaints:OPEN:0"), _button("Under review", "crma:complaints:UNDER_REVIEW:0")])
-    buttons.append([_button("Resolved", "crma:complaints:RESOLVED:0"), _button("Closed", "crma:complaints:CLOSED:0")])
-    buttons.append([_button("CRM menu", "crma:home")])
+        navigation.append(_button("Next ›", f"crma:complaints:{status}:{page+1}"))
+    if navigation:
+        buttons.append(navigation)
+    buttons.append([_button("🚩 Open", "crma:complaints:OPEN:0"), _button("🕵️ Under review", "crma:complaints:UNDER_REVIEW:0")])
+    buttons.append([_button("✅ Resolved", "crma:complaints:RESOLVED:0"), _button("📁 Closed", "crma:complaints:CLOSED:0")])
+    buttons.append([_button("💎 CRM Dashboard", "crma:home")])
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(buttons))
 
 
@@ -235,18 +249,23 @@ async def _settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     settings = await crm.followup_settings()
     controls = await crm.followup_controls() or {}
     buttons = []
-    lines = ["<b>Follow-up settings</b>", f"Scheduler: {'paused' if controls.get('paused') else 'running'} · timezone {escape(str(controls.get('timezone','Africa/Addis_Ababa')))}",
-             f"Allowed hours: {controls.get('allowed_start_hour',8):02}:00–{controls.get('allowed_end_hour',21):02}:00 local · daily cap {controls.get('max_daily_messages',200)}"]
+    lines = [
+        "<b>⚙️ FOLLOW-UP CONTROL ROOM</b>",
+        f"\n📡 Scheduler: <b>{'paused' if controls.get('paused') else 'running'}</b>",
+        f"🌐 Timezone: {escape(str(controls.get('timezone','Africa/Addis_Ababa')))}",
+        f"🕒 Allowed hours: {controls.get('allowed_start_hour',8):02}:00–{controls.get('allowed_end_hour',21):02}:00 · daily cap {controls.get('max_daily_messages',200)}",
+        "\n<b>✦ FOLLOW-UP RULES</b>",
+    ]
     for row in settings:
         typ = str(row.get("follow_up_type"))
         delay = int(row.get("delay_seconds", 0))
         human_delay = f"{delay // 86400}d {delay % 86400 // 3600}h"
-        lines.append(f"{escape(typ)}: {'on' if row.get('enabled') else 'off'} · delay {human_delay}")
+        lines.append(f"{'🟢' if row.get('enabled') else '⚪'} <b>{escape(typ.replace('_', ' ').title())}</b> · {human_delay}")
         buttons.append([_button(f"Toggle {typ}", f"crma:setting:{typ}:toggle"),
                         _button(f"Delay −1h", f"crma:setting:{typ}:minus"),
                         _button("+1h", f"crma:setting:{typ}:plus")])
     buttons.append([_button("Pause all" if not controls.get("paused") else "Resume all", f"crma:pause:{int(not controls.get('paused',False))}")])
-    buttons.append([_button("CRM menu", "crma:home")])
+    buttons.append([_button("💎 CRM Dashboard", "crma:home")])
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(buttons))
 
 
@@ -266,20 +285,22 @@ async def _analytics(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     complaints_n = int(s.get("complaints_in_period", 0))
     resolved_n = int(s.get("resolved_complaints_in_period", 0))
     resolution_rate = f"{100 * resolved_n / complaints_n:.1f}% ({resolved_n}/{complaints_n})" if complaints_n else "unavailable (0 complaints in period)"
-    lines = ["<b>CRM analytics · past 30 days</b>",
-        f"Customers: {c.get('total',0)} total · {c.get('new',0)} new in period · {c.get('with_orders',0)} with orders · {c.get('repeat',0)} repeat",
-        f"Acquisition sources: {escape(str(c.get('by_source',{})))} · tagged marketing posts: {escape(str(c.get('by_content_post',{})))}",
-        f"Orders in period: {o.get('total',0)} · delivered {o.get('delivered',0)} · cancelled {o.get('cancelled',0)}",
-        f"Workflow orders by source (not payment evidence): {escape(str(o.get('by_acquisition_source',{})))} · tagged posts {escape(str(o.get('by_content_post',{})))}",
-        f"Satisfaction: {s.get('responses',0)} responses · average {average} / 5 · response rate {feedback_rate_text} · distribution {escape(str(s.get('distribution',{})))}",
-        f"Complaints: {s.get('open_complaints',0)} open · resolution rate {resolution_rate} · average resolution {s.get('average_resolution_hours') if s.get('average_resolution_hours') is not None else 'unavailable'} hours",
-        f"Academic reports: {a.get('responses',0)} · grade formats {escape(str(a.get('by_format',{})))}",
-        f"Follow-ups in period: {f.get('scheduled',0)} scheduled · {f.get('sent',0)} sent · {f.get('failed',0)} failed/uncertain · response counts {escape(str(f.get('responses_by_type',{})))}",
-        f"Referrals: {r.get('attributed',0)} attributed · {r.get('referred_customers_with_orders',0)} referred customers with workflow orders · {r.get('referred_customers_with_repeat_deliveries',0)} with repeat deliveries · {r.get('verified_qualified',0)} verified qualifying referrals · {r.get('verified_rewards',0)} issued/available rewards",
-        "Counts use recorded database rows. Missing feedback is not counted as a negative rating; reported results are voluntary."]
+    lines = [
+        "<b>📊 CRM INSIGHTS · PAST 30 DAYS</b>",
+        f"\n<b>👥 CUSTOMERS</b>\n{c.get('total',0)} total · {c.get('new',0)} new · {c.get('with_orders',0)} with orders · {c.get('repeat',0)} repeat",
+        f"Sources: {escape(str(c.get('by_source',{})))} · tagged posts: {escape(str(c.get('by_content_post',{})))}",
+        f"\n<b>🧾 ORDERS</b>\n{o.get('total',0)} recorded · {o.get('delivered',0)} delivered · {o.get('cancelled',0)} cancelled",
+        f"Workflow source: {escape(str(o.get('by_acquisition_source',{})))} · tagged posts: {escape(str(o.get('by_content_post',{})))}",
+        f"\n<b>⭐ CUSTOMER CARE</b>\n{s.get('responses',0)} responses · average {average} / 5 · response rate {feedback_rate_text}",
+        f"Complaints: {s.get('open_complaints',0)} open · resolution {resolution_rate} · average {s.get('average_resolution_hours') if s.get('average_resolution_hours') is not None else 'unavailable'} hours",
+        f"\n<b>🎓 OUTCOMES &amp; FOLLOW-UPS</b>\nAcademic reports: {a.get('responses',0)} · grade formats {escape(str(a.get('by_format',{})))}",
+        f"Follow-ups: {f.get('scheduled',0)} scheduled · {f.get('sent',0)} sent · {f.get('failed',0)} failed/uncertain",
+        f"\n<b>🎟 REFERRALS</b>\n{r.get('attributed',0)} attributed · {r.get('verified_qualified',0)} verified · {r.get('verified_rewards',0)} rewards issued/available",
+        "\n<i>Counts use recorded database rows. Missing feedback is not treated as a negative rating.</i>",
+    ]
     await _show(update, "\n".join(lines), InlineKeyboardMarkup([
-        [_button("Generate AI marketing hypotheses", "crma:ai")],
-        [_button("CRM menu", "crma:home")],
+        [_button("✨ Generate AI Marketing Ideas", "crma:ai")],
+        [_button("💎 CRM Dashboard", "crma:home")],
     ]))
 
 
@@ -293,13 +314,20 @@ async def _simple_rows(update: Update, context: ContextTypes.DEFAULT_TYPE, kind:
         rows = await crm.list_outcomes(page)
         title = "Reported academic outcomes"
         format_row = lambda x: f"{x.get('outcome_status')} · {x.get('grade_value') or 'no grade shared'} {x.get('grade_format') or ''} · {escape(str(x.get('reported_instructor_feedback') or '')[:120])}"
-    lines = [f"<b>{title}</b>"]
+    lines = [f"<b>{'⭐' if kind == 'feedback' else '🎓'} {title}</b>", f"<i>Page {page + 1}</i>"]
     for row in rows:
         lines.append(f"customer <code>{str(row.get('customer_id'))[:8]}</code> · order <code>{str(row.get('order_id'))[:8]}</code> · {format_row(row)}")
     if not rows:
         lines.append("No records.")
-    buttons = [[_button("Next page", f"crma:{kind}:{page+1}")]] if len(rows) == 8 else []
-    buttons.append([_button("CRM menu", "crma:home")])
+    buttons: list[list[InlineKeyboardButton]] = []
+    navigation = []
+    if page:
+        navigation.append(_button("‹ Previous", f"crma:{kind}:{page-1}"))
+    if len(rows) == 8:
+        navigation.append(_button("Next ›", f"crma:{kind}:{page+1}"))
+    if navigation:
+        buttons.append(navigation)
+    buttons.append([_button("💎 CRM Dashboard", "crma:home")])
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(buttons))
 
 
@@ -317,7 +345,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     admin_id = int(update.effective_user.id)
     try:
         if data == "crma:home":
-            await _show(update, "<b>CRM &amp; Customers</b>", _admin_keyboard())
+            await _show(update, "<b>💎 CRM &amp; CUSTOMER SUITE</b>\n<i>Private customer care and workflow management</i>\n\n━━━━━━━━━━━━━━\nChoose a workspace below.", _admin_keyboard())
         elif data == "crma:analytics":
             await _analytics(update, context)
         elif data == "crma:ai":

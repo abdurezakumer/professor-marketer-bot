@@ -274,12 +274,12 @@ async def _show(
 
 def _project_type_keyboard() -> InlineKeyboardMarkup:
     rows = [
-        [_button("Assignment", "project:type:assignment"), _button("Research Proposal", "project:type:proposal")],
-        [_button("Research Paper", "project:type:paper"), _button("Lab Report", "project:type:lab")],
-        [_button("Literature Review", "project:type:literature"), _button("Thesis / Dissertation", "project:type:thesis")],
-        [_button("Case Study", "project:type:case"), _button("Project Report", "project:type:report")],
-        [_button("Other", "project:type:other")],
-        [_button("My Projects", "project:list"), _button("Main Dashboard", "user:main")],
+        [_button("📝 Assignment", "project:type:assignment"), _button("📑 Research Proposal", "project:type:proposal")],
+        [_button("🔬 Research Paper", "project:type:paper"), _button("🧪 Lab Report", "project:type:lab")],
+        [_button("📚 Literature Review", "project:type:literature"), _button("🎓 Thesis / Dissertation", "project:type:thesis")],
+        [_button("📊 Case Study", "project:type:case"), _button("📋 Project Report", "project:type:report")],
+        [_button("✨ Other Project", "project:type:other")],
+        [_button("📁 My Projects", "project:list"), _button("🏠 Main Dashboard", "user:main")],
     ]
     return InlineKeyboardMarkup(rows)
 
@@ -289,7 +289,7 @@ async def start_project_types(update: Update, context: ContextTypes.DEFAULT_TYPE
     context.user_data.pop("academic_project_pending", None)
     await _show(
         update, context,
-        "<b>📝 Writing Services</b>\nChoose the type of academic project you want to create.",
+        "<b>✍️ ACADEMIC PROJECT STUDIO</b>\n<i>Choose a project type to get started</i>\n\n━━━━━━━━━━━━━━\nWe'll ask only for the details and files needed for your project.",
         _project_type_keyboard(),
     )
 
@@ -600,7 +600,7 @@ async def show_user_projects(
         lines.append("You don't have any active projects yet.")
     rows.extend([
         [_button("✍️ Create a Project", "user:write")],
-        [_button("Main Dashboard", "user:main")],
+        [_button("🏠 Main Dashboard", "user:main")],
     ])
     navigation: list[InlineKeyboardButton] = []
     if page > 0:
@@ -965,7 +965,7 @@ async def _show_staff_registry(
         buttons.append(navigation)
     buttons.extend([
         [_button("📋 Project Queue", "project:admin:list")],
-        [_button("Admin Dashboard", "mkt:main")],
+        [_button("👑 Admin Dashboard", "mkt:main")],
     ])
     lines.append("Staff must open the bot with /start before Telegram can deliver project offers.")
     await _show(update, context, "\n".join(lines), InlineKeyboardMarkup(buttons))

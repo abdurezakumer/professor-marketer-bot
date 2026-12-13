@@ -95,15 +95,15 @@ def _help_dashboard_keyboard() -> InlineKeyboardMarkup:
 
 def _main_keyboard() -> InlineKeyboardMarkup:
     rows = [
-        [_button("AI Marketing Manager", "mkt:manager"), _button("AI Provider Settings", "mkt:provider")],
-        [_button("Generate New Post", "mkt:generate"), _button("Content Pipeline", "mkt:pipeline:0")],
-        [_button("Content Calendar", "mkt:calendar:0"), _button("Scheduled Posts", "mkt:scheduled:0")],
-        [_button("Published Posts", "mkt:published:0"), _button("Marketing Strategy", "mkt:strategy")],
-        [_button("Analytics and Reports", "mkt:analytics"), _button("System Status", "mkt:status")],
-        [_button("Required Channels", "channel:admin")],
-        [_button("Coin Top-Ups", "walletadmin:home"), _button("Coin Discounts", "walletadmin:discounts")],
-        [_button("Referral", "refadmin:home")],
-        [_button("CRM & Customers", "crma:home")],
+        [_button("🧠 Marketing Manager", "mkt:manager"), _button("⚙️ AI Provider", "mkt:provider")],
+        [_button("✨ Create Post", "mkt:generate"), _button("📝 Content Pipeline", "mkt:pipeline:0")],
+        [_button("🗓 Content Calendar", "mkt:calendar:0"), _button("⏰ Scheduled Posts", "mkt:scheduled:0")],
+        [_button("📣 Published Posts", "mkt:published:0"), _button("🎯 Marketing Strategy", "mkt:strategy")],
+        [_button("📊 Analytics", "mkt:analytics"), _button("🩺 System Status", "mkt:status")],
+        [_button("📡 Required Channels", "channel:admin")],
+        [_button("🪙 Coin Top-Ups", "walletadmin:home"), _button("🎟 Coin Discounts", "walletadmin:discounts")],
+        [_button("👥 Referral Program", "refadmin:home")],
+        [_button("💎 CRM & Customers", "crma:home")],
         [_button("📋 Academic Projects", "project:admin:list")],
         [_button("👩‍💻 Project Staff", "project:admin:staff")],
     ]
@@ -113,7 +113,7 @@ def _main_keyboard() -> InlineKeyboardMarkup:
 def _admin_dashboard_keyboard(config: Any) -> InlineKeyboardMarkup:
     rows = [list(row) for row in _main_keyboard().inline_keyboard]
     if config.telegram_webapp_url:
-        rows.insert(0, [InlineKeyboardButton("Open Admin Mini App", web_app=WebAppInfo(url=config.telegram_webapp_url))])
+        rows.insert(0, [InlineKeyboardButton("🌐 Open Admin Mini App", web_app=WebAppInfo(url=config.telegram_webapp_url))])
     return InlineKeyboardMarkup(rows)
 
 
@@ -180,10 +180,19 @@ async def _customer_dashboard_text(
     name = str(getattr(user, "first_name", "") or getattr(user, "full_name", "") or "there")
     name = " ".join(name.split())[:80]
     referrals = str(referral_count) if referral_count is not None else "unavailable"
-    lines = [f"Hi, {name}!", f"🪙 System coin balance: {balance}", f"👥 Referrals: {referrals}"]
+    lines = [
+        "<b>🎓 PROFESSOR MARKETER</b>",
+        "<i>Your personal academic workspace</i>",
+        "",
+        f"👋 Welcome, <b>{escape(name)}</b>",
+        "",
+        "<b>✦ ACCOUNT OVERVIEW</b>",
+        f"🪙 Coin balance  ·  <b>{escape(balance)}</b>",
+        f"👥 Referrals  ·  <b>{escape(referrals)}</b>",
+    ]
     if welcome_text:
-        lines.extend(["", welcome_text])
-    lines.extend(["", "Choose an option below."])
+        lines.extend(["", f"✨ {escape(welcome_text)}"])
+    lines.extend(["", "━━━━━━━━━━━━━━", "<i>Choose a service to continue</i>"])
     return "\n".join(lines)
 
 
@@ -198,14 +207,14 @@ async def _present_start_dashboard(
         try:
             await context.bot.edit_message_text(
                 chat_id=existing[0], message_id=existing[1], text=text,
-                reply_markup=keyboard, parse_mode=None, disable_web_page_preview=True,
+                reply_markup=keyboard, parse_mode="HTML", disable_web_page_preview=True,
             )
             context.user_data.pop("required_join_message", None)
             return
         except TelegramError as exc:
             logger.info("Unable to replace the automatic channel join screen", extra={"error_type": type(exc).__name__})
     context.user_data.pop("required_join_message", None)
-    await _present(update, text, keyboard, parse_mode=None)
+    await _present(update, text, keyboard, parse_mode="HTML")
 
 
 def _back() -> list[InlineKeyboardButton]:
@@ -293,9 +302,16 @@ async def _complete_start(update: Update, context: ContextTypes.DEFAULT_TYPE, st
     chat = update.effective_chat
     config = _services(context)["config"]
     if user and chat and chat.type == "private" and user.id in config.admin_ids:
-        dashboard_text = f"{welcome_text}\n\nAdmin Dashboard\nChoose a section below."
+        dashboard_text = (
+            "<b>👑 PROFESSOR MARKETER</b>\n"
+            "<i>Administrator Control Center</i>\n\n"
+            f"✨ {escape(welcome_text)}\n\n"
+            "━━━━━━━━━━━━━━\n"
+            "<b>🧭 Choose a workspace</b>\n"
+            "Manage content, projects, referrals, customers, and system settings."
+        )
         if not config.telegram_webapp_url:
-            dashboard_text += "\n\nThe Admin Mini App button is unavailable until a public HTTPS URL is configured."
+            dashboard_text += "\n\n<i>🌐 Admin Mini App is unavailable until its public HTTPS URL is configured.</i>"
         await _present_start_dashboard(update, context, dashboard_text, _admin_dashboard_keyboard(config))
     elif chat and chat.type == "private":
         dashboard_text = await _customer_dashboard_text(context, user, welcome_text) if user else "Main Dashboard"
@@ -328,7 +344,7 @@ async def user_dashboard_callback(update: Update, context: ContextTypes.DEFAULT_
         context.user_data.pop("wallet_pending", None)
     if data == "user:main":
         context.user_data.pop("customer_dashboard_pending", None)
-        await _present(update, await _customer_dashboard_text(context, user), await _customer_dashboard_keyboard_for(context, user.id), parse_mode=None)
+        await _present(update, await _customer_dashboard_text(context, user), await _customer_dashboard_keyboard_for(context, user.id))
     elif data == "user:wallet":
         context.user_data.pop("customer_dashboard_pending", None)
         context.user_data.pop("wallet_pending", None)
@@ -350,7 +366,7 @@ async def user_dashboard_callback(update: Update, context: ContextTypes.DEFAULT_
     elif data in {"user:support", "user:cancel"}:
         if data == "user:cancel":
             context.user_data.pop("customer_dashboard_pending", None)
-            await _present(update, await _customer_dashboard_text(context, user), await _customer_dashboard_keyboard_for(context, user.id), parse_mode=None)
+            await _present(update, await _customer_dashboard_text(context, user), await _customer_dashboard_keyboard_for(context, user.id))
         else:
             context.user_data["customer_dashboard_pending"] = "support_request"
             await _present(
@@ -659,10 +675,16 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         return
     context.user_data.pop("pending_action", None)
     context.user_data.pop("wallet_admin_discount_pending", None)
-    message = "Admin Dashboard\nChoose a section below."
+    message = (
+        "<b>👑 ADMIN CONTROL CENTER</b>\n"
+        "<i>Premium workspace · all operations in one place</i>\n\n"
+        "━━━━━━━━━━━━━━\n"
+        "<b>🧭 Select a department</b>\n"
+        "Content · campaigns · customers · projects · system"
+    )
     if not config.telegram_webapp_url:
-        message += "\n\nThe Admin Mini App button is unavailable until a public HTTPS URL is configured."
-    await _present(update, message, _admin_dashboard_keyboard(config), parse_mode=None)
+        message += "\n\n<i>🌐 Admin Mini App is unavailable until its public HTTPS URL is configured.</i>"
+    await _present(update, message, _admin_dashboard_keyboard(config))
 
 
 async def health_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -677,16 +699,16 @@ async def _show_provider_settings(update: Update, context: ContextTypes.DEFAULT_
     active = await services["settings"].active_provider()
     configured = " · ".join(f"{name}: {'Configured' if services['registry'].is_configured(key) else 'Not configured'}" for key, name in PROVIDERS.items())
     text = (
-        "<b>AI Provider Settings</b>\n"
-        f"Active: {escape(PROVIDERS.get(active['active_provider'], active['active_provider']))} / {escape(active['active_model_display_name'])}\n"
-        f"{configured}\n\nSelect a provider to view its catalog. A saved selection does not mean the API connection has been tested."
+        "<b>⚙️ AI PROVIDER STUDIO</b>\n"
+        f"\n🤖 Active: <b>{escape(PROVIDERS.get(active['active_provider'], active['active_provider']))}</b> / {escape(active['active_model_display_name'])}\n"
+        f"🔐 {configured}\n\n<i>Choose a provider catalog. Selecting a model does not run a connection test.</i>"
     )
-    rows = [[_button(PROVIDERS[key], f"mkt:provider:{key}")] for key in PROVIDERS]
-    rows.extend([[_button("Test Current Configuration", "mkt:test"), _button("View Current Configuration", "mkt:view")], _back()])
+    rows = [[_button(f"🤖 {PROVIDERS[key]}", f"mkt:provider:{key}")] for key in PROVIDERS]
+    rows.extend([[_button("🧪 Test Connection", "mkt:test"), _button("🔎 View Configuration", "mkt:view")], _back()])
     await _present(update, text, InlineKeyboardMarkup(rows))
 
 
-async def _show_models(update: Update, context: ContextTypes.DEFAULT_TYPE, provider_key: str) -> None:
+async def _show_models(update: Update, context: ContextTypes.DEFAULT_TYPE, provider_key: str, page: int = 0) -> None:
     services = _services(context)
     if provider_key not in PROVIDERS:
         await _present(update, "That provider is not available.", InlineKeyboardMarkup([_back()]))
@@ -703,12 +725,23 @@ async def _show_models(update: Update, context: ContextTypes.DEFAULT_TYPE, provi
     if not models:
         await _present(update, "No enabled models are available for this provider. Update the model catalog in Supabase.", InlineKeyboardMarkup([_back()]))
         return
+    page_size = 8
+    page_count = max(1, (len(models) + page_size - 1) // page_size)
+    page = max(0, min(page, page_count - 1))
+    visible_models = models[page * page_size:(page + 1) * page_size]
     rows = []
-    for model in models:
+    for model in visible_models:
         mark = " ✓" if active["active_provider"] == provider_key and active["active_model_id"] == model["model_id"] else ""
-        rows.append([_button(f"{model['display_name']}{mark}", f"mkt:model:{provider_key}:{model['model_id']}")])
+        rows.append([_button(f"{'✅' if mark else '🤖'} {str(model['display_name'])[:54]}", f"mkt:model:{provider_key}:{model['model_id']}")])
+    navigation = []
+    if page > 0:
+        navigation.append(_button("‹ Previous", f"mkt:models:{provider_key}:{page - 1}"))
+    if page + 1 < page_count:
+        navigation.append(_button("Next ›", f"mkt:models:{provider_key}:{page + 1}"))
+    if navigation:
+        rows.append(navigation)
     rows.append(_back())
-    await _present(update, f"<b>{escape(PROVIDERS[provider_key])} models</b>\nChoose a model ID from the maintained catalog.", InlineKeyboardMarkup(rows))
+    await _present(update, f"<b>🤖 {escape(PROVIDERS[provider_key])} MODEL CATALOG</b>\n<i>Page {page + 1} of {page_count} · choose a model</i>", InlineKeyboardMarkup(rows))
 
 
 async def _test_provider(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -813,7 +846,7 @@ async def _generate_posts(update: Update, context: ContextTypes.DEFAULT_TYPE, ca
         posts = await services["generator"].generate(request, _admin_id(update))
         if calendar_slot:
             await services["content"].mark_calendar_generated(UUID(calendar_slot["id"]))
-        lines = [f"<b>{len(posts)} draft{'s' if len(posts) != 1 else ''} added to the approval pipeline.</b>"]
+        lines = [f"<b>✅ {len(posts)} draft{'s' if len(posts) != 1 else ''} added to the approval pipeline.</b>"]
         rows = []
         for index, post in enumerate(posts, 1):
             title = escape(post.get("title") or f"Draft {index}")
@@ -840,11 +873,15 @@ def _objective_for(category: str) -> str:
 async def _show_posts(update: Update, context: ContextTypes.DEFAULT_TYPE, status: str, page: int) -> None:
     services = _services(context)
     rows_data = await services["content"].list_posts(status, page)
-    title = "Content pipeline" if status == "PENDING_APPROVAL" else "Scheduled posts" if status == "SCHEDULED" else "Published posts"
-    lines = [f"<b>{title}</b>"]
+    title, icon = (
+        ("Content Pipeline", "📝") if status == "PENDING_APPROVAL"
+        else ("Scheduled Posts", "⏰") if status == "SCHEDULED"
+        else ("Published Posts", "📣")
+    )
+    lines = [f"<b>{icon} {title} · Page {page + 1}</b>", "<i>Tap an item to open its details and actions.</i>"]
     rows: list[list[InlineKeyboardButton]] = []
     for post in rows_data:
-        label = f"{post.get('title', 'Untitled')[:40]} · {post.get('category', '')}"
+        label = f"📝 {post.get('title', 'Untitled')[:36]} · {post.get('category', '')}"
         if post.get("scheduled_at"):
             label += " · " + str(post["scheduled_at"])[:16].replace("T", " ")
         rows.append([_button(label[:60], f"mkt:post:{post['id']}")])
@@ -852,9 +889,9 @@ async def _show_posts(update: Update, context: ContextTypes.DEFAULT_TYPE, status
         lines.append("No posts in this section.")
     pages = []
     if page > 0:
-        pages.append(_button("Previous", f"mkt:list:{status}:{page - 1}"))
+        pages.append(_button(f"‹ Previous · {page}", f"mkt:list:{status}:{page - 1}"))
     if len(rows_data) == 8:
-        pages.append(_button("Next", f"mkt:list:{status}:{page + 1}"))
+        pages.append(_button(f"Next · {page + 2} ›", f"mkt:list:{status}:{page + 1}"))
     if pages:
         rows.append(pages)
     rows.append(_back())
@@ -1120,13 +1157,14 @@ async def _show_calendar(update: Update, context: ContextTypes.DEFAULT_TYPE, pag
     rows.append([_button("Propose next week with AI", "mkt:calendar_propose"), _button("Add a calendar slot", "mkt:calendar_add")])
     nav = []
     if page:
-        nav.append(_button("Previous", f"mkt:calendar:{page-1}"))
+        nav.append(_button("‹ Previous", f"mkt:calendar:{page-1}"))
     if len(slots) == 8:
-        nav.append(_button("Next", f"mkt:calendar:{page+1}"))
+        nav.append(_button("Next ›", f"mkt:calendar:{page+1}"))
     if nav:
         rows.append(nav)
     rows.append(_back())
-    await _present(update, "<b>Content Calendar</b>\nAI proposals stay inactive until you approve them. Calendar slots never publish content automatically.", InlineKeyboardMarkup(rows))
+    page_label = f"Page {page + 1} · {len(slots)} slots shown"
+    await _present(update, f"<b>🗓 Content Calendar</b>\n<i>{page_label}</i>\n\nAI proposals stay inactive until you approve them. Calendar slots never publish content automatically.", InlineKeyboardMarkup(rows))
 
 
 async def _calendar_slot(update: Update, context: ContextTypes.DEFAULT_TYPE, slot_id: UUID) -> None:
@@ -1196,14 +1234,14 @@ async def _show_strategy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     objectives = strategy.get("marketing_objectives") or []
     services = strategy.get("available_services") or []
     text = (
-        "<b>Approved Marketing Strategy</b>\n"
-        f"Business: {escape(strategy.get('business_description', ''))}\n"
-        f"Audience: {escape(strategy.get('target_audience', ''))}\n"
-        f"Market: {escape(strategy.get('geographic_market', ''))}\n"
-        f"Voice: {escape(strategy.get('brand_voice', ''))}\n"
-        f"Services: {escape(', '.join(services) if isinstance(services, list) else str(services))}\n"
-        f"Objectives: {escape(', '.join(objectives) if isinstance(objectives, list) else str(objectives))}\n"
-        f"Timezone: {escape(strategy.get('default_timezone', ''))} · frequency: {escape(strategy.get('posting_frequency', ''))}\n"
+        "<b>🎯 Approved Marketing Strategy</b>\n"
+        f"\n<b>🏢 Brand</b>\n{escape(strategy.get('business_description', ''))}\n"
+        f"\n<b>👥 Audience</b>\n{escape(strategy.get('target_audience', ''))}\n"
+        f"\n<b>🗣 Voice</b>\n{escape(strategy.get('brand_voice', ''))}\n"
+        f"\n<b>📍 Market</b>\n{escape(strategy.get('geographic_market', ''))}\n"
+        f"\n<b>✨ Services</b>\n{escape(', '.join(services) if isinstance(services, list) else str(services))}\n"
+        f"\n<b>📌 Objectives</b>\n{escape(', '.join(objectives) if isinstance(objectives, list) else str(objectives))}\n"
+        f"\n<b>🕒 Schedule</b>\n{escape(strategy.get('default_timezone', ''))} · {escape(strategy.get('posting_frequency', ''))}\n"
         f"Promotion limit: {escape(strategy.get('promotional_content_limit', ''))}"
     )
     await _present(update, text, InlineKeyboardMarkup([[_button("Edit strategy settings", "mkt:strategy_edit")], _back()]))
@@ -1234,7 +1272,7 @@ async def _show_analytics(update: Update, context: ContextTypes.DEFAULT_TYPE, pe
             [_button("AI Usage and Cost", "mkt:analytics:monthly"), _button("Top Content Categories", "mkt:analytics:monthly")],
             _back(),
         ]
-        await _present(update, "<b>Analytics and Reports</b>\nReports use recorded database values. Channel views and impressions are not inferred.", InlineKeyboardMarkup(rows))
+        await _present(update, "<b>📊 Analytics &amp; Reports</b>\n<i>Choose a reporting view</i>\n\nReports use recorded database values. Channel views and impressions are not inferred.", InlineKeyboardMarkup(rows))
         return
     strategy = await _services(context)["settings"].active_strategy()
     zone = ZoneInfo((strategy or {}).get("default_timezone") or _services(context)["config"].default_timezone)
@@ -1260,16 +1298,16 @@ async def _show_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     except Exception:
         database = "Unavailable"
     lines = [
-        "<b>System Status</b>",
-        f"Database: {database}",
-        f"Active provider: {escape(active['active_provider'])} / <code>{escape(active['active_model_id'])}</code> ({configured})",
+        "<b>🩺 System Status</b>",
+        f"\n<b>🗄 Core services</b>\nDatabase: {database}",
+        f"\n<b>🤖 AI &amp; publishing</b>\nActive provider: {escape(active['active_provider'])} / <code>{escape(active['active_model_id'])}</code> ({configured})",
         f"Scheduler: {scheduler} · last poll {escape(last_poll)}",
-        f"Vercel scheduled trigger: {'configured' if services['config'].cron_secret.get_secret_value() else 'missing CRON_SECRET'}",
-        f"cron-job.org API key: {'configured' if config.cron_job_org_api_key.get_secret_value() else 'missing CRON_JOB_ORG_API_KEY'}",
+        f"\n<b>⏱ Scheduling connections</b>\nVercel trigger: {'configured' if services['config'].cron_secret.get_secret_value() else 'missing CRON_SECRET'}",
+        f"cron-job.org key: {'configured' if config.cron_job_org_api_key.get_secret_value() else 'missing CRON_JOB_ORG_API_KEY'}",
         f"Telegram native scheduling: {'configured' if config.telegram_mtproto_configured else 'needs TELEGRAM_API_ID and TELEGRAM_API_HASH'}",
-        f"Channel: {channel}",
+        f"\n<b>📡 Channel</b>\nConnection: {channel}",
         f"Last successful publication: {escape(str(last_published or 'none recorded'))}",
-        "Jobs: " + ", ".join(f"{escape(key.lower())} {value}" for key, value in sorted(counts.items())) if counts else "Jobs: none recorded",
+        "\n<b>📋 Queue</b>\n" + ", ".join(f"{escape(key.lower())} {value}" for key, value in sorted(counts.items())) if counts else "\n<b>📋 Queue</b>\nNo jobs recorded",
     ]
     if worker and worker.last_error:
         lines.append(f"Recent worker error: {escape(worker.last_error)}")
@@ -1324,26 +1362,40 @@ async def _test_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await _present(update, "The channel connection check failed. Confirm the channel ID or username and add the bot as an administrator with permission to post.", InlineKeyboardMarkup([_back()]))
 
 
-async def _show_history(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id: UUID) -> None:
-    revisions = await _services(context)["content"].revisions(post_id)
-    lines = ["<b>Revision history</b>"]
+async def _show_history(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id: UUID, page: int = 0) -> None:
+    page_size = 8
+    revision_page = await _services(context)["content"].revisions(post_id, page, page_size)
+    revisions = revision_page[:page_size]
+    lines = [f"<b>🕘 REVISION HISTORY · PAGE {page + 1}</b>"]
     for row in revisions:
         reason = escape(str(row.get("revision_reason") or "Initial draft")[:100])
-        lines.append(f"Revision {row.get('revision_number')}: {reason} · {escape(str(row.get('created_at', ''))[:16])}")
-    if len(lines) == 1:
+        lines.append(f"🔹 <b>Revision {row.get('revision_number')}</b> · {reason} · {escape(str(row.get('created_at', ''))[:16])}")
+    if not revisions:
         lines.append("No revisions were found.")
-    await _present(update, "\n".join(lines), InlineKeyboardMarkup([[_button("Back to post", f"mkt:post:{post_id}")], _back()]))
+    rows: list[list[InlineKeyboardButton]] = []
+    navigation = []
+    if page > 0:
+        navigation.append(_button("‹ Previous", f"mkt:history:{post_id}:{page - 1}"))
+    if len(revision_page) > page_size:
+        navigation.append(_button("Next ›", f"mkt:history:{post_id}:{page + 1}"))
+    if navigation:
+        rows.append(navigation)
+    rows.extend([[_button("↩️ Back to Post", f"mkt:post:{post_id}")], _back()])
+    await _present(update, "\n".join(lines), InlineKeyboardMarkup(rows))
 
 
 async def _show_reconciliation(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0) -> None:
     posts = await _services(context)["content"].reconciliation_posts(page)
-    rows = [[_button(f"{post.get('title', 'Untitled')[:45]} · check channel", f"mkt:post:{post['id']}")] for post in posts]
+    rows = [[_button(f"🔎 {post.get('title', 'Untitled')[:42]} · check", f"mkt:post:{post['id']}")] for post in posts]
+    navigation = []
     if page:
-        rows.append([_button("Previous", f"mkt:reconciliation:{page-1}")])
+        navigation.append(_button("‹ Previous", f"mkt:reconciliation:{page-1}"))
     if len(posts) == 8:
-        rows.append([_button("Next", f"mkt:reconciliation:{page+1}")])
+        navigation.append(_button("Next ›", f"mkt:reconciliation:{page+1}"))
+    if navigation:
+        rows.append(navigation)
     rows.append(_back())
-    text = "<b>Publication reconciliation</b>\nCheck the channel manually before choosing an outcome. Uncertain sends are not automatically retried."
+    text = f"<b>🔎 PUBLICATION CHECK · PAGE {page + 1}</b>\nCheck the channel manually before choosing an outcome. Uncertain sends are not automatically retried."
     if not posts:
         text += "\nNo jobs need reconciliation."
     await _present(update, text, InlineKeyboardMarkup(rows))
@@ -1351,13 +1403,16 @@ async def _show_reconciliation(update: Update, context: ContextTypes.DEFAULT_TYP
 
 async def _show_failed_posts(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0) -> None:
     posts = await _services(context)["content"].failed_posts(page)
-    rows = [[_button(f"{post.get('title', 'Untitled')[:45]} · review failure", f"mkt:post:{post['id']}")] for post in posts]
+    rows = [[_button(f"⚠️ {post.get('title', 'Untitled')[:42]} · review", f"mkt:post:{post['id']}")] for post in posts]
+    navigation = []
     if page:
-        rows.append([_button("Previous", f"mkt:failed:{page-1}")])
+        navigation.append(_button("‹ Previous", f"mkt:failed:{page-1}"))
     if len(posts) == 8:
-        rows.append([_button("Next", f"mkt:failed:{page+1}")])
+        navigation.append(_button("Next ›", f"mkt:failed:{page+1}"))
+    if navigation:
+        rows.append(navigation)
     rows.append(_back())
-    text = "<b>Failed publications</b>\nRead the failure, fix its cause, then return the post to Approved before scheduling again."
+    text = f"<b>⚠️ FAILED PUBLICATIONS · PAGE {page + 1}</b>\nRead the failure, fix its cause, then return the post to Approved before scheduling again."
     if not posts:
         text += "\nNo failed posts."
     await _present(update, text, InlineKeyboardMarkup(rows))
@@ -1587,14 +1642,17 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     try:
         if data == "mkt:main":
             context.user_data.pop("pending_action", None)
-            await _present(update, "Admin Dashboard\nChoose a section.", _main_keyboard(), parse_mode=None)
+            await _present(update, "<b>👑 ADMIN CONTROL CENTER</b>\n<i>Premium workspace · all operations in one place</i>\n\n━━━━━━━━━━━━━━\n<b>🧭 Select a department</b>", _main_keyboard())
         elif data == "mkt:manager":
             strategy = await _services(context)["settings"].active_strategy()
-            await _present(update, f"<b>AI Marketing Manager</b>\nStrategy: {escape((strategy or {}).get('name', 'not configured'))}\nThe bot generates structured drafts for administrator review. Publishing requires approval and a persistent schedule.", InlineKeyboardMarkup([[_button("Generate New Post", "mkt:generate")], _back()]))
+            await _present(update, f"<b>🧠 AI Marketing Manager</b>\n<i>Your premium content workspace</i>\n\n🎯 Strategy: <b>{escape((strategy or {}).get('name', 'not configured'))}</b>\n\nGenerate polished drafts, review them, then publish after approval and scheduling.", InlineKeyboardMarkup([[_button("✨ Generate New Post", "mkt:generate")], _back()]))
         elif data == "mkt:provider":
             await _show_provider_settings(update, context)
         elif data.startswith("mkt:provider:"):
             await _show_models(update, context, data.split(":", 2)[2])
+        elif data.startswith("mkt:models:"):
+            _, _, provider_key, page = data.split(":", 3)
+            await _show_models(update, context, provider_key, max(0, int(page)))
         elif data.startswith("mkt:model:"):
             _, _, provider_key, model_id = data.split(":", 3)
             if provider_key not in PROVIDERS or not _services(context)["registry"].is_configured(provider_key):
@@ -1681,7 +1739,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             _, _, post_id, action = data.split(":", 3)
             await _post_action(update, context, UUID(post_id), action)
         elif data.startswith("mkt:history:"):
-            await _show_history(update, context, UUID(data.split(":", 2)[2]))
+            parts = data.split(":", 3)
+            await _show_history(update, context, UUID(parts[2]), int(parts[3]) if len(parts) > 3 else 0)
         elif data.startswith("mkt:reconciliation:"):
             await _show_reconciliation(update, context, int(data.split(":", 2)[2]))
         elif data.startswith("mkt:failed:"):

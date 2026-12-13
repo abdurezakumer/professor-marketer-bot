@@ -68,8 +68,17 @@ def _button(text: str, data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, callback_data=data)
 
 
+def _page_row(page: int, has_next: bool, previous_data: str, next_data: str) -> list[InlineKeyboardButton]:
+    row: list[InlineKeyboardButton] = []
+    if page > 0:
+        row.append(_button("‹ Previous", previous_data))
+    if has_next:
+        row.append(_button("Next ›", next_data))
+    return row
+
+
 def _back() -> list[InlineKeyboardButton]:
-    return [_button("Back to referral management", "refadmin:home")]
+    return [_button("👑 Referral Dashboard", "refadmin:home")]
 
 
 async def _show(update: Update, text: str, keyboard: InlineKeyboardMarkup | None = None) -> None:
@@ -100,12 +109,12 @@ def _display_campaign_reward(campaign: dict[str, Any]) -> str:
 
 def _admin_home_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [_button("Create Campaign", "refadmin:create"), _button("Active Campaigns", "refadmin:list:ACTIVE:0")],
-        [_button("Draft Campaigns", "refadmin:list:DRAFT:0"), _button("Campaign Performance", "refadmin:analytics:week")],
-        [_button("Referral Participants", "refadmin:participants:0"), _button("Reward Transactions", "refadmin:ledger:0")],
-        [_button("Withdrawal Requests", "refadmin:withdrawals:0"), _button("Suspicious Activity", "refadmin:risks:0")],
-        [_button("Referral Settings", "refadmin:settings")],
-        [_button("Back to Main Menu", "mkt:main")],
+        [_button("✨ Create Campaign", "refadmin:create"), _button("🟢 Active Campaigns", "refadmin:list:ACTIVE:0")],
+        [_button("📝 Draft Campaigns", "refadmin:list:DRAFT:0"), _button("📊 Performance", "refadmin:analytics:week")],
+        [_button("👥 Participants", "refadmin:participants:0"), _button("📒 Reward Ledger", "refadmin:ledger:0")],
+        [_button("💸 Withdrawals", "refadmin:withdrawals:0"), _button("🛡 Risk Review", "refadmin:risks:0")],
+        [_button("⚙️ Referral Settings", "refadmin:settings")],
+        [_button("👑 Admin Dashboard", "mkt:main")],
     ])
 
 
@@ -115,7 +124,7 @@ async def referral_admin_command(update: Update, context: ContextTypes.DEFAULT_T
     if update.effective_chat.type != "private":
         await reply_localized(update.effective_message, "For privacy, open the bot in a private chat to manage referral campaigns.", update.effective_user.id if update.effective_user else None)
         return
-    await _show(update, "<b>Referral Management</b>\nCampaigns use verified payment events. A bot start alone never issues a reward.", _admin_home_keyboard())
+    await _show(update, "<b>👥 REFERRAL CONTROL CENTER</b>\n<i>Campaigns, commissions, rewards, and payouts</i>\n\n━━━━━━━━━━━━━━\nRewards are based on verified payment events. A bot start alone never earns a reward.", _admin_home_keyboard())
 
 
 async def start_referrals_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -138,7 +147,7 @@ async def start_referrals_command(update: Update, context: ContextTypes.DEFAULT_
     await _show_customer_dashboard(update, context)
 
 
-async def _show_customer_dashboard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def _show_customer_dashboard(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0) -> None:
     user = update.effective_user
     if not user:
         return
@@ -149,31 +158,50 @@ async def _show_customer_dashboard(update: Update, context: ContextTypes.DEFAULT
             InlineKeyboardMarkup([[_button("Main Dashboard", "user:main")]]),
         )
         return
+    page = max(0, page)
+    page_size = 4
     rows = await _services(context)["referrals"].dashboard(user.id)
     if not rows:
         active = await _services(context)["referrals"].active_campaigns()
-        keyboard_rows = [[_button(f"View {campaign['name'][:35]}", f"ref:join:{campaign['id']}")] for campaign in active[:8]]
-        keyboard_rows.append([_button("Referral rules", "ref:rules"), _button("Main Dashboard", "user:main")])
-        await _show(update, "<b>Referral Program</b>\nThe automatic service referral campaign is not available right now. Try again shortly or review the referral rules.", InlineKeyboardMarkup(keyboard_rows))
+        page_count = max(1, (len(active) + page_size - 1) // page_size)
+        page = min(page, page_count - 1)
+        visible = active[page * page_size:(page + 1) * page_size]
+        keyboard_rows = [[_button(f"🌟 View {campaign['name'][:31]}", f"ref:join:{campaign['id']}")] for campaign in visible]
+        navigation = _page_row(page, page + 1 < page_count, f"ref:home:{page - 1}", f"ref:home:{page + 1}")
+        if navigation:
+            keyboard_rows.append(navigation)
+        keyboard_rows.append([_button("📜 Referral Rules", "ref:rules"), _button("🏠 Main Dashboard", "user:main")])
+        text = f"<b>👥 REFERRAL CLUB · PAGE {page + 1}/{page_count}</b>\nJoin an active campaign to get your referral link and see reward details here."
+        if not visible:
+            text += "\n\nNo active campaigns are available right now."
+        await _show(update, text, InlineKeyboardMarkup(keyboard_rows))
         return
     try:
         bot = await context.bot.get_me()
         username = bot.username
     except TelegramError:
         username = None
+    joined_count = len(rows)
+    active_campaigns = await _services(context)["referrals"].active_campaigns()
+    joined_campaign_ids = {str(row.get("campaign_id")) for row in rows}
+    available_campaigns = [campaign for campaign in active_campaigns if str(campaign.get("id")) not in joined_campaign_ids]
+    page_count = max(1, (joined_count + page_size - 1) // page_size, (len(available_campaigns) + page_size - 1) // page_size)
+    page = min(page, page_count - 1)
+    joined_page = rows[page * page_size:(page + 1) * page_size]
+    visible_campaigns = available_campaigns[page * page_size:(page + 1) * page_size]
     keyboard_rows: list[list[InlineKeyboardButton]] = []
     blocks = [
-        "<b>Referral Dashboard</b>",
-        "Your service referral link is ready automatically. Share it any day; eligible verified service payments from each referred customer can earn commission for 365 days after their first valid referral.",
+        f"<b>💎 REFERRAL CLUB · PAGE {page + 1}</b>",
+        "<i>Your link is always ready · eligible verified service payments can earn commission for 365 days.</i>",
     ]
-    for row in rows[:6]:
+    for row in joined_page:
         campaign_name = row.get("campaign_name") or "Referral campaign"
         blocks.append(
-            f"\n<b>{escape(campaign_name)}</b> · {escape(str(row.get('currency') or ''))}\n"
-            f"Code: <code>{escape(row['referral_code'])}</code>\n"
-            f"Referred bot starts: {row.get('total_referrals', 0)} · Qualified customers: {row.get('qualified_referrals', 0)}\n"
-            f"Pending: {row.get('pending_rewards', 0)} · Approved earned: {row.get('approved_rewards', 0)}\n"
-            f"Available: {row.get('available_balance', 0)} · Reserved: {row.get('reserved_balance', 0)} · Paid: {row.get('total_paid', 0)}"
+            f"\n<b>🎟 {escape(campaign_name)}</b> · {escape(str(row.get('currency') or ''))}\n"
+            f"🔗 Code: <code>{escape(row['referral_code'])}</code>\n"
+            f"👥 Starts: {row.get('total_referrals', 0)} · Qualified: {row.get('qualified_referrals', 0)}\n"
+            f"🕓 Pending: {row.get('pending_rewards', 0)} · ✅ Earned: {row.get('approved_rewards', 0)}\n"
+            f"💰 Available: {row.get('available_balance', 0)} · Reserved: {row.get('reserved_balance', 0)} · Paid: {row.get('total_paid', 0)}"
         )
         if username:
             referral_link = f"https://t.me/{username}?start=ref_{row['referral_code']}"
@@ -183,22 +211,22 @@ async def _show_customer_dashboard(update: Update, context: ContextTypes.DEFAULT
                 else "Open this bot to explore academic services:"
             )
             share_url = "https://t.me/share/url?" + urlencode({"url": referral_link, "text": share_text})
-            keyboard_rows.append([InlineKeyboardButton(f"Share {campaign_name[:28]}", url=share_url)])
+            keyboard_rows.append([InlineKeyboardButton(f"📤 Share {campaign_name[:28]}", url=share_url)])
     if not username:
         blocks.append("\nThe bot username is unavailable, so referral links cannot be assembled yet.")
-    active_campaigns = await _services(context)["referrals"].active_campaigns()
-    joined_campaign_ids = {str(row.get("campaign_id")) for row in rows}
-    available_campaigns = [campaign for campaign in active_campaigns if str(campaign.get("id")) not in joined_campaign_ids]
-    if available_campaigns:
-        blocks.append("\n<b>Campaigns you can join</b>")
-        for campaign in available_campaigns[:6]:
+    if visible_campaigns:
+        blocks.append("\n<b>🌟 CAMPAIGNS YOU CAN JOIN</b>")
+        for campaign in visible_campaigns:
             blocks.append(f"• {escape(str(campaign['name']))} · {_display_campaign_reward(campaign)}")
-            keyboard_rows.append([_button(f"Join {campaign['name'][:35]}", f"ref:join:{campaign['id']}")])
+            keyboard_rows.append([_button(f"➕ Join {campaign['name'][:31]}", f"ref:join:{campaign['id']}")])
+    navigation = _page_row(page, page + 1 < page_count, f"ref:home:{page - 1}", f"ref:home:{page + 1}")
+    if navigation:
+        keyboard_rows.append(navigation)
     keyboard_rows.extend([
-        [_button("Referral History", "ref:history:0"), _button("Reward History", "ref:rewards:0")],
-        [_button("Request Withdrawal", "ref:withdraw-menu")],
-        [_button("Referral Rules", "ref:rules")],
-        [_button("Main Dashboard", "user:main")],
+        [_button("📈 Referral History", "ref:history:0"), _button("🎁 Reward History", "ref:rewards:0")],
+        [_button("💸 Request Withdrawal", "ref:withdraw-menu")],
+        [_button("📜 Referral Rules", "ref:rules")],
+        [_button("🏠 Main Dashboard", "user:main")],
     ])
     await _show(update, "\n".join(blocks), InlineKeyboardMarkup(keyboard_rows))
 
@@ -210,7 +238,7 @@ async def _show_history(update: Update, context: ContextTypes.DEFAULT_TYPE, page
     service = _services(context)["referrals"]
     rows = await (service.reward_history(user.id, page) if rewards else service.referral_history(user.id, page))
     title = "Reward History" if rewards else "Referral History"
-    lines = [f"<b>{title}</b>"]
+    lines = [f"<b>{'🎁' if rewards else '📈'} {title.upper()}</b>", f"<i>Page {page + 1}</i>"]
     if not rows:
         lines.append("No records on this page.")
     for row in rows:
@@ -225,11 +253,10 @@ async def _show_history(update: Update, context: ContextTypes.DEFAULT_TYPE, page
             )
     buttons: list[list[InlineKeyboardButton]] = []
     prefix = "ref:rewards" if rewards else "ref:history"
-    if page:
-        buttons.append([_button("Previous", f"{prefix}:{page-1}")])
-    if len(rows) == 8:
-        buttons.append([_button("Next", f"{prefix}:{page+1}")])
-    buttons.append([_button("Dashboard", "ref:home")])
+    navigation = _page_row(page, len(rows) == 8, f"{prefix}:{page-1}", f"{prefix}:{page+1}")
+    if navigation:
+        buttons.append(navigation)
+    buttons.append([_button("💎 Referral Dashboard", "ref:home")])
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(buttons))
 
 
@@ -238,9 +265,9 @@ async def _withdrawal_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not user:
         return
     rows = await _services(context)["referrals"].dashboard(user.id)
-    buttons = [[_button(f"{row.get('campaign_name','Campaign')[:32]} · {row.get('available_balance',0)} {row.get('currency','')}", f"ref:withdraw:{row['participant_id']}")] for row in rows]
-    buttons.append([_button("Dashboard", "ref:home")])
-    await _show(update, "Choose the campaign balance for your withdrawal request.", InlineKeyboardMarkup(buttons))
+    buttons = [[_button(f"💰 {row.get('campaign_name','Campaign')[:28]} · {row.get('available_balance',0)} {row.get('currency','')}", f"ref:withdraw:{row['participant_id']}")] for row in rows]
+    buttons.append([_button("💎 Referral Dashboard", "ref:home")])
+    await _show(update, "<b>💸 REQUEST WITHDRAWAL</b>\nChoose which campaign balance you want to withdraw.", InlineKeyboardMarkup(buttons))
 
 
 async def handle_pending_referral_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -461,17 +488,16 @@ async def _campaigns(update: Update, context: ContextTypes.DEFAULT_TYPE, status:
     if status not in {"ACTIVE", "DRAFT", "SCHEDULED", "PAUSED", "COMPLETED", "EXHAUSTED", "CANCELLED"}:
         raise ValueError("Invalid campaign list.")
     rows = await _services(context)["referrals"].list_campaigns(status, page)
-    buttons = [[_button(f"{row['name'][:35]} · {row['status']}", f"refadmin:campaign:{row['id']}")] for row in rows]
-    if page:
-        buttons.append([_button("Previous", f"refadmin:list:{status}:{page-1}")])
-    if len(rows) == 6:
-        buttons.append([_button("Next", f"refadmin:list:{status}:{page+1}")])
-    buttons.extend([[_button("Create Campaign", "refadmin:create")], _back()])
+    buttons = [[_button(f"🎟 {row['name'][:33]} · {row['status']}", f"refadmin:campaign:{row['id']}")] for row in rows]
+    navigation = _page_row(page, len(rows) == 6, f"refadmin:list:{status}:{page-1}", f"refadmin:list:{status}:{page+1}")
+    if navigation:
+        buttons.append(navigation)
+    buttons.extend([[_button("✨ Create Campaign", "refadmin:create")], _back()])
+    label = status.replace("_", " ").title()
     if not rows:
-        label = status.replace("_", " ").title()
-        await _show(update, f"No {escape(label.lower())} campaigns.", InlineKeyboardMarkup(buttons))
+        await _show(update, f"<b>🎟 {escape(label.upper())} CAMPAIGNS · PAGE {page + 1}</b>\n\nNo campaigns in this view.", InlineKeyboardMarkup(buttons))
     else:
-        await _show(update, f"<b>{escape(status.title())} Campaigns</b>", InlineKeyboardMarkup(buttons))
+        await _show(update, f"<b>🎟 {escape(label.upper())} CAMPAIGNS · PAGE {page + 1}</b>\n<i>Tap a campaign to manage its details.</i>", InlineKeyboardMarkup(buttons))
 
 
 async def _campaign_details(update: Update, context: ContextTypes.DEFAULT_TYPE, campaign_id: UUID) -> None:
@@ -511,12 +537,12 @@ async def _campaign_report(update: Update, context: ContextTypes.DEFAULT_TYPE, c
         await _show(update, "Campaign report is unavailable.", InlineKeyboardMarkup([_back()]))
         return
     text = (
-        f"<b>{escape(str(result.get('campaign_name')))} Performance</b>\n"
-        f"Status: {escape(str(result.get('status')))} · Currency: {escape(str(result.get('currency')))}\n"
-        f"Attributed bot starts: {result.get('attributed_bot_starts', 0)}\nQualified referrals: {result.get('qualified_referrals', 0)}\n"
+        f"<b>📊 {escape(str(result.get('campaign_name')))} · PERFORMANCE</b>\n"
+        f"\n<b>👥 REACH &amp; CONVERSION</b>\nStatus: {escape(str(result.get('status')))} · Currency: {escape(str(result.get('currency')))}\n"
+        f"Attributed starts: {result.get('attributed_bot_starts', 0)} · Qualified: {result.get('qualified_referrals', 0)}\n"
         f"Qualifying paying customers: {result.get('paying_customers', 0)} · First-time: {result.get('first_time_paying_customers', 0)}\nQualifying revenue: {result.get('qualifying_revenue', 0)} {escape(str(result.get('currency')))}\n"
         f"Qualification rate: {result.get('qualification_rate') if result.get('qualification_rate') is not None else 'unavailable'}% · Purchase conversion: {result.get('purchase_conversion_rate') if result.get('purchase_conversion_rate') is not None else 'unavailable'}%\n"
-        f"Rewards earned: {result.get('reward_earned', 0)} · Liability: {result.get('reward_liability', 0)} · Paid: {result.get('reward_paid', 0)}\n"
+        f"\n<b>💰 REWARDS</b>\nEarned: {result.get('reward_earned', 0)} · Liability: {result.get('reward_liability', 0)} · Paid: {result.get('reward_paid', 0)}\n"
         f"Budget usage: {result.get('budget_consumption_percent') if result.get('budget_consumption_percent') is not None else 'unavailable'}%\n"
         "Contribution margin: unavailable; direct service costs and payment fees are not connected."
     )
@@ -529,12 +555,12 @@ async def _show_analytics(update: Update, context: ContextTypes.DEFAULT_TYPE, pe
     liabilities = ", ".join(f"{item['amount']} {item['currency']}" for item in report.get("approved_liabilities_by_currency", [])) or "none"
     paid = ", ".join(f"{item['amount']} {item['currency']}" for item in report.get("paid_rewards_by_currency", [])) or "none"
     text = (
-        f"<b>Referral Analytics · {escape(period.title())}</b>\n"
-        f"Active campaigns: {report.get('active_campaigns',0)} · Participants: {report.get('participants',0)}\n"
-        f"Referred bot starts: {report.get('attributed_bot_starts',0)} · Qualified customers: {report.get('qualified_referrals',0)}\n"
+        f"<b>📊 REFERRAL ANALYTICS · {escape(period.title().upper())}</b>\n"
+        f"\n<b>👥 CAMPAIGN REACH</b>\nActive campaigns: {report.get('active_campaigns',0)} · Participants: {report.get('participants',0)}\n"
+        f"Starts: {report.get('attributed_bot_starts',0)} · Qualified customers: {report.get('qualified_referrals',0)}\n"
         f"Qualifying paying customers: {report.get('paying_customers',0)} · First-time: {report.get('first_time_paying_customers',0)} · Qualification rate: {report.get('qualification_rate') if report.get('qualification_rate') is not None else 'unavailable'}%\n"
         f"Purchase conversion: {report.get('purchase_conversion_rate') if report.get('purchase_conversion_rate') is not None else 'unavailable'}%\n"
-        f"Qualifying revenue: {escape(revenue)}\nPending validation: {report.get('pending_validation',0)} · Pending approval: {report.get('pending_approval',0)}\n"
+        f"\n<b>💸 REWARD FLOW</b>\nQualifying revenue: {escape(revenue)}\nPending validation: {report.get('pending_validation',0)} · Pending approval: {report.get('pending_approval',0)}\n"
         f"Approved liabilities: {escape(liabilities)} · Rewards paid: {escape(paid)}\n"
         f"Withdrawals awaiting review: {report.get('withdrawals_awaiting_review',0)}\nContribution margin: unavailable; no service-cost or payment-fee data is integrated."
     )
@@ -545,7 +571,7 @@ async def _show_analytics(update: Update, context: ContextTypes.DEFAULT_TYPE, pe
 
 async def _compare_campaigns(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int) -> None:
     reports = await _services(context)["referrals"].compare_campaigns(page)
-    lines = ["<b>Campaign Comparison</b>", "Revenue stays grouped by each campaign currency. Contribution margin is unavailable without delivery-cost and payment-fee data."]
+    lines = [f"<b>📈 CAMPAIGN COMPARISON · PAGE {page + 1}</b>", "<i>Revenue is grouped by campaign currency. Margin data is unavailable.</i>"]
     for row in reports:
         lines.append(
             f"\n<b>{escape(str(row.get('campaign_name')))}</b> · {escape(str(row.get('status')))}\n"
@@ -557,10 +583,9 @@ async def _compare_campaigns(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if not reports:
         lines.append("No campaigns to compare.")
     buttons: list[list[InlineKeyboardButton]] = []
-    if page:
-        buttons.append([_button("Previous", f"refadmin:compare:{page-1}")])
-    if len(reports) == 6:
-        buttons.append([_button("Next", f"refadmin:compare:{page+1}")])
+    navigation = _page_row(page, len(reports) == 6, f"refadmin:compare:{page-1}", f"refadmin:compare:{page+1}")
+    if navigation:
+        buttons.append(navigation)
     buttons.append(_back())
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(buttons))
 
@@ -569,65 +594,61 @@ async def _show_participants(update: Update, context: ContextTypes.DEFAULT_TYPE,
     service = _services(context)["referrals"]
     rows = await service.participants(page)
     buttons: list[list[InlineKeyboardButton]] = []
-    lines = ["<b>Referral Participants</b>"]
+    lines = [f"<b>👥 REFERRAL PARTICIPANTS · PAGE {page + 1}</b>"]
     for row in rows:
         lines.append(f"Telegram user <code>{row['telegram_user_id']}</code> · {escape(row['status'])} · code <code>{escape(row['referral_code'])}</code>")
     if not rows:
         lines.append("No participants yet.")
-    if page:
-        buttons.append([_button("Previous", f"refadmin:participants:{page-1}")])
-    if len(rows) == 8:
-        buttons.append([_button("Next", f"refadmin:participants:{page+1}")])
+    navigation = _page_row(page, len(rows) == 8, f"refadmin:participants:{page-1}", f"refadmin:participants:{page+1}")
+    if navigation:
+        buttons.append(navigation)
     buttons.append(_back())
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(buttons))
 
 
 async def _show_ledger(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int) -> None:
     rows = await _services(context)["referrals"].ledger_events(page)
-    lines = ["<b>Reward Ledger · Append-only history</b>"]
+    lines = [f"<b>📒 REWARD LEDGER · PAGE {page + 1}</b>", "<i>Auditable transaction history</i>"]
     for row in rows:
         lines.append(f"{escape(row['transaction_type'])} · {escape(str(row['amount']))} {escape(row['currency'])} · {escape(row['balance_bucket'])} · participant <code>{str(row['participant_id'])[:8]}</code>")
     if not rows:
         lines.append("No ledger transactions yet.")
     buttons: list[list[InlineKeyboardButton]] = [[_button("Pending Reward Approvals", "refadmin:rewards:0")]]
-    if page:
-        buttons.append([_button("Previous", f"refadmin:ledger:{page-1}")])
-    if len(rows) == 8:
-        buttons.append([_button("Next", f"refadmin:ledger:{page+1}")])
+    navigation = _page_row(page, len(rows) == 8, f"refadmin:ledger:{page-1}", f"refadmin:ledger:{page+1}")
+    if navigation:
+        buttons.append(navigation)
     buttons.append(_back())
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(buttons))
 
 
 async def _show_reward_queue(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int) -> None:
     rows = await _services(context)["referrals"].list_rewards("PENDING_APPROVAL", page)
-    lines = ["<b>Rewards Awaiting Approval</b>"]
+    lines = [f"<b>🎁 REWARDS AWAITING APPROVAL · PAGE {page + 1}</b>"]
     buttons: list[list[InlineKeyboardButton]] = []
     for row in rows:
         lines.append(f"{escape(str(row['reward_amount']))} {escape(row['currency'])} · <code>{str(row['id'])[:8]}</code> · risk {escape(row['risk_status'])}")
         buttons.append([_button(f"Review {row['reward_amount']} {row['currency']}", f"refadmin:reward:{row['id']}")])
     if not rows:
         lines.append("No reward approvals are waiting.")
-    if page:
-        buttons.append([_button("Previous", f"refadmin:rewards:{page-1}")])
-    if len(rows) == 8:
-        buttons.append([_button("Next", f"refadmin:rewards:{page+1}")])
+    navigation = _page_row(page, len(rows) == 8, f"refadmin:rewards:{page-1}", f"refadmin:rewards:{page+1}")
+    if navigation:
+        buttons.append(navigation)
     buttons.append(_back())
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(buttons))
 
 
 async def _show_withdrawals(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int) -> None:
     rows = await _services(context)["referrals"].withdrawals(page=page)
-    lines = ["<b>Withdrawal Requests</b>"]
+    lines = [f"<b>💸 WITHDRAWAL REQUESTS · PAGE {page + 1}</b>"]
     buttons: list[list[InlineKeyboardButton]] = []
     for row in rows:
         lines.append(f"{escape(str(row['requested_amount']))} {escape(row['currency'])} · {escape(row['status'])} · user <code>{row.get('telegram_user_id','')}</code> · {escape(row.get('payout_details_masked',''))}")
         buttons.append([_button(f"Review {str(row['id'])[:8]}", f"refadmin:withdrawal:{row['id']}")])
     if not rows:
         lines.append("No withdrawal requests.")
-    if page:
-        buttons.append([_button("Previous", f"refadmin:withdrawals:{page-1}")])
-    if len(rows) == 6:
-        buttons.append([_button("Next", f"refadmin:withdrawals:{page+1}")])
+    navigation = _page_row(page, len(rows) == 6, f"refadmin:withdrawals:{page-1}", f"refadmin:withdrawals:{page+1}")
+    if navigation:
+        buttons.append(navigation)
     buttons.append(_back())
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(buttons))
 
@@ -654,7 +675,7 @@ async def _withdrawal_detail(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
 async def _show_risks(update: Update, context: ContextTypes.DEFAULT_TYPE, page: int) -> None:
     rows = await _services(context)["referrals"].risk_events(page)
-    lines = ["<b>Suspicious Activity · Manual Review</b>"]
+    lines = [f"<b>🛡 RISK REVIEW · PAGE {page + 1}</b>", "<i>Review each event before deciding.</i>"]
     buttons: list[list[InlineKeyboardButton]] = []
     for row in rows:
         lines.append(f"{escape(row['risk_type'])} · {escape(row['severity'])} · user <code>{row.get('referred_telegram_user_id') or 'unknown'}</code> · <code>{str(row['id'])[:8]}</code>")
@@ -664,10 +685,9 @@ async def _show_risks(update: Update, context: ContextTypes.DEFAULT_TYPE, page: 
         ]])
     if not rows:
         lines.append("No open risk events.")
-    if page:
-        buttons.append([_button("Previous", f"refadmin:risks:{page-1}")])
-    if len(rows) == 8:
-        buttons.append([_button("Next", f"refadmin:risks:{page+1}")])
+    navigation = _page_row(page, len(rows) == 8, f"refadmin:risks:{page-1}", f"refadmin:risks:{page+1}")
+    if navigation:
+        buttons.append(navigation)
     buttons.append(_back())
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(buttons))
 
@@ -676,7 +696,7 @@ async def _show_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     config = _services(context)["config"]
     configured = bool(config.referral_payout_encryption_key.get_secret_value())
     text = (
-        "<b>Referral Settings</b>\n"
+        "<b>⚙️ REFERRAL SETTINGS</b>\n"
         f"Default currency for new campaigns: {escape(config.default_referral_currency)}\n"
         f"Attribution policy: {escape(config.default_referral_attribution_policy)}\n"
         f"Maximum commission rate: {config.max_referral_reward_percentage:g}%\n"
@@ -832,8 +852,12 @@ async def referral_customer_callback(update: Update, context: ContextTypes.DEFAU
         await _show_customer_dashboard(update, context)
         return
     try:
-        if data == "ref:home":
-            await _show_customer_dashboard(update, context)
+        if data == "ref:home" or data.startswith("ref:home:"):
+            try:
+                page = int(data.rsplit(":", 1)[1]) if data != "ref:home" else 0
+            except ValueError:
+                page = 0
+            await _show_customer_dashboard(update, context, max(0, page))
         elif data == "ref:rules":
             campaigns = await _services(context)["referrals"].active_campaigns()
             lines = ["<b>Referral Rules</b>", "A Telegram bot start records an attributed user, not a sale or payable reward. Rewards require a genuine, server-verified qualifying payment. Attribution follows the first valid referral and cannot be overwritten."]
@@ -933,7 +957,7 @@ async def referral_admin_callback(update: Update, context: ContextTypes.DEFAULT_
         service = _services(context)["referrals"]
         if data == "refadmin:home":
             context.user_data.pop("pending_action", None)
-            await _show(update, "<b>Referral Management</b>\nOnly verified backend payment events can create rewards.", _admin_home_keyboard())
+            await _show(update, "<b>👥 REFERRAL CONTROL CENTER</b>\n<i>Campaigns, commissions, rewards, and payouts</i>\n\n━━━━━━━━━━━━━━\nOnly verified backend payment events can create rewards.", _admin_home_keyboard())
         elif data == "refadmin:create":
             await _begin_campaign_wizard(update, context)
         elif data.startswith("refadmin:list:"):
