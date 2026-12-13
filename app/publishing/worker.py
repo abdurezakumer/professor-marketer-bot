@@ -50,6 +50,14 @@ class PublishingWorker:
     def stop(self) -> None:
         self._stop.set()
 
+    async def publish_now(self, post_id: UUID, admin_id: int) -> dict[str, Any] | None:
+        """Queue an approved post and immediately run the normal guarded publisher."""
+        scheduled = await self.content.schedule(post_id, datetime.now(timezone.utc), admin_id)
+        if not scheduled:
+            raise ValueError("Only an approved post can be published now.")
+        await self.run_once()
+        return await self.content.get_post(post_id)
+
     async def run_once(self) -> int:
         self.last_poll_at = datetime.now(timezone.utc)
         try:

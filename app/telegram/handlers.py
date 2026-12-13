@@ -20,7 +20,9 @@ from app.ai.schemas import GenerationRequest, StructuredContent
 from app.i18n import load_user_language, reply_localized, set_cached_language, translate, translate_markup
 from app.marketing.analytics import format_analytics_report, period_range
 from app.marketing.formatter import format_content
+from app.marketing.localization import create_amharic_version
 from app.marketing.reviewer import ContentReviewer
+from app.publishing.worker import PublishingWorker
 from app.referrals.attribution import parse_referral_start_parameter
 from app.security import require_admin
 
@@ -739,42 +741,55 @@ async def _generate_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     choices = list(CATEGORIES.items())
     for index in range(0, len(choices), 2):
         rows.append([_button(label, f"mkt:category:{key}") for key, label in choices[index:index + 2]])
+    rows.append([_button("🇪🇹 Generate Amharic post", "mkt:generate_am")])
     rows.append(_back())
     await _present(update, "<b>Generate a post</b>\nChoose a category. You can enter a topic or ask the AI to propose one.", InlineKeyboardMarkup(rows))
 
 
-async def _category_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, category: str) -> None:
+async def _generate_amharic_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    rows = []
+    choices = list(CATEGORIES.items())
+    for index in range(0, len(choices), 2):
+        rows.append([_button(label, f"mkt:category_am:{key}") for key, label in choices[index:index + 2]])
+    rows.append(_back())
+    await _present(update, "<b>🇪🇹 Create an Amharic post</b>\nChoose a category. The draft will be written in Amharic for review.", InlineKeyboardMarkup(rows))
+
+
+async def _category_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, category: str, language: str | None = None) -> None:
     if category not in CATEGORIES:
         await _present(update, "Unknown content category.", InlineKeyboardMarkup([_back()]))
         return
+    suffix = "_am" if language else ""
     rows = [
-        [_button("Enter a topic", f"mkt:topic:{category}:1"), _button("AI proposes topic", f"mkt:ai_topic:{category}:1")],
-        [_button("2 alternatives", f"mkt:topic:{category}:2"), _button("3 alternatives", f"mkt:topic:{category}:3")],
-        [_button("AI proposes 2", f"mkt:ai_topic:{category}:2"), _button("AI proposes 3", f"mkt:ai_topic:{category}:3")],
+        [_button("Enter a topic", f"mkt:topic{suffix}:{category}:1"), _button("AI proposes topic", f"mkt:ai_topic{suffix}:{category}:1")],
+        [_button("2 alternatives", f"mkt:topic{suffix}:{category}:2"), _button("3 alternatives", f"mkt:topic{suffix}:{category}:3")],
+        [_button("AI proposes 2", f"mkt:ai_topic{suffix}:{category}:2"), _button("AI proposes 3", f"mkt:ai_topic{suffix}:{category}:3")],
         _back(),
     ]
-    await _present(update, f"<b>{escape(CATEGORIES[category])}</b>\nChoose how to start.", InlineKeyboardMarkup(rows))
+    label = f"{CATEGORIES[category]} · Amharic" if language else CATEGORIES[category]
+    await _present(update, f"<b>{escape(label)}</b>\nChoose how to start.", InlineKeyboardMarkup(rows))
 
 
-async def _begin_generation(update: Update, context: ContextTypes.DEFAULT_TYPE, category: str, alternatives: int, topic: str | None) -> None:
+async def _begin_generation(update: Update, context: ContextTypes.DEFAULT_TYPE, category: str, alternatives: int, topic: str | None, language: str | None = None) -> None:
     config = _services(context)["config"]
     if alternatives > min(config.max_alternatives_per_request, 5):
         await _present(update, f"The configured limit is {config.max_alternatives_per_request} alternatives.", InlineKeyboardMarkup([_back()]))
         return
     if topic is None:
-        context.user_data["pending_action"] = {"kind": "generate_topic", "category": category, "alternatives": alternatives}
+        context.user_data["pending_action"] = {"kind": "generate_topic", "category": category, "alternatives": alternatives, "language": language}
         await _present(update, "Send the post topic in one message. Keep it under 300 characters.", InlineKeyboardMarkup([_back()]), parse_mode=None)
         return
-    await _generate_posts(update, context, category, alternatives, topic)
+    await _generate_posts(update, context, category, alternatives, topic, language=language)
 
 
-async def _generate_posts(update: Update, context: ContextTypes.DEFAULT_TYPE, category: str, alternatives: int, topic: str | None, calendar_slot: dict[str, Any] | None = None) -> None:
+async def _generate_posts(update: Update, context: ContextTypes.DEFAULT_TYPE, category: str, alternatives: int, topic: str | None, calendar_slot: dict[str, Any] | None = None, language: str | None = None) -> None:
     services = _services(context)
     await _present(update, "Generating and reviewing the draft…", InlineKeyboardMarkup([_back()]))
     request = GenerationRequest(
         topic=topic,
         category=calendar_slot.get("category") if calendar_slot else category,
         objective=calendar_slot.get("objective", "educate") if calendar_slot else _objective_for(category),
+        language=language,
         alternatives=alternatives,
         calendar_slot_id=UUID(calendar_slot["id"]) if calendar_slot else None,
     )
@@ -843,7 +858,6 @@ async def _show_post(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id
         previews = [escape(str(post.get("rendered_content", ""))[:2500])]
     quality = post.get("quality_review") or {}
     lines = [
-        f"<b>{escape(post.get('title', 'Untitled'))}</b>",
         f"Status: {escape(post.get('status', 'UNKNOWN'))} · revision {post.get('current_revision', 1)}",
         f"Category: {escape(post.get('category', ''))} · objective: {escape(post.get('objective', ''))}",
     ]
@@ -856,6 +870,7 @@ async def _show_post(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id
         body += "\n\n<i>Continued in the following message.</i>"
     status = post.get("status")
     rows: list[list[InlineKeyboardButton]] = []
+    rows.append([_button("🇪🇹 Create Amharic version", f"mkt:amharic:{post_id}")])
     if status == "PENDING_APPROVAL":
         rows.append([_button("Approve", f"mkt:post_action:{post_id}:approve"), _button("Reject", f"mkt:post_action:{post_id}:reject")])
         rows.append([_button("Request changes", f"mkt:post_action:{post_id}:request"), _button("Regenerate", f"mkt:post_action:{post_id}:regenerate")])
@@ -880,6 +895,22 @@ async def _show_post(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id
             await update.callback_query.message.reply_text(continuation, parse_mode="HTML", disable_web_page_preview=True)
         elif update.effective_message:
             await update.effective_message.reply_text(continuation, parse_mode="HTML", disable_web_page_preview=True)
+
+
+async def _create_amharic_post(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id: UUID) -> None:
+    services = _services(context)
+    source = await services["content"].get_post(post_id)
+    if not source:
+        await _present(update, "This post no longer exists.", InlineKeyboardMarkup([_back()]))
+        return
+    await _present(update, "Creating a separate Amharic draft for review…", InlineKeyboardMarkup([_back()]))
+    try:
+        draft = await create_amharic_version(services["generator"], services["content"], source, _admin_id(update))
+        await _show_post(update, context, UUID(draft["id"]))
+    except Exception as exc:
+        logger.warning("Amharic post generation failed", extra={"error_type": type(exc).__name__})
+        message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "The Amharic draft could not be created. Check the AI and database configuration."
+        await _present(update, escape(message), InlineKeyboardMarkup([[_button("Open source post", f"mkt:post:{post_id}")], _back()]))
 
 
 async def _post_action(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id: UUID, action: str) -> None:
@@ -918,9 +949,20 @@ async def _post_action(update: Update, context: ContextTypes.DEFAULT_TYPE, post_
             return
         if action == "publish":
             try:
-                await services["content"].schedule(post_id, datetime.now(timezone.utc), admin_id)
+                worker = services.get("worker") or PublishingWorker(services["config"], services["content"], context.bot)
+                published = await worker.publish_now(post_id, admin_id)
                 await services["settings"].audit(admin_id, "publish_now_requested", "content_post", str(post_id))
-                await _present(update, "Publish Now queued through the persistent worker. It will use the same channel, permission, and duplicate-publication safeguards as a scheduled post.", InlineKeyboardMarkup([[_button("Open scheduled post", f"mkt:post:{post_id}")], _back()]))
+                status = (published or {}).get("status")
+                if status == "PUBLISHED":
+                    message = "✅ Published to the Telegram channel."
+                elif status == "FAILED":
+                    latest = await services["content"].latest_publication(post_id)
+                    message = "Telegram could not publish this post. " + str((latest or {}).get("error_message") or "Open System Status to review the failure.")
+                elif status == "RECONCILIATION_REQUIRED":
+                    message = "Telegram's response was uncertain. Check the channel, then resolve this post under Reconciliation before retrying."
+                else:
+                    message = "Publish request was queued, but Telegram has not confirmed delivery yet. Open the post or System Status to check its state."
+                await _present(update, escape(message), InlineKeyboardMarkup([[_button("Open post", f"mkt:post:{post_id}")], _back()]))
             except Exception as exc:
                 logger.warning("Unable to queue immediate post", extra={"error_type": type(exc).__name__})
                 await _present(update, escape(str(exc)) if isinstance(exc, ValueError) else "The post could not be queued. Check the channel configuration and database.", InlineKeyboardMarkup([_back()]))
@@ -1094,6 +1136,7 @@ async def _show_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         f"Database: {database}",
         f"Active provider: {escape(active['active_provider'])} / <code>{escape(active['active_model_id'])}</code> ({configured})",
         f"Scheduler: {scheduler} · last poll {escape(last_poll)}",
+        f"Vercel scheduled trigger: {'configured' if services['config'].cron_secret.get_secret_value() else 'missing CRON_SECRET'}",
         f"Channel: {channel}",
         f"Last successful publication: {escape(str(last_published or 'none recorded'))}",
         "Jobs: " + ", ".join(f"{escape(key.lower())} {value}" for key, value in sorted(counts.items())) if counts else "Jobs: none recorded",
@@ -1235,7 +1278,7 @@ async def _collect_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 await update.effective_message.reply_text("Enter a topic between 2 and 300 characters.")
                 return
             context.user_data.pop("pending_action", None)
-            await _generate_posts(update, context, action["category"], int(action["alternatives"]), value)
+            await _generate_posts(update, context, action["category"], int(action["alternatives"]), value, language=action.get("language"))
         elif kind == "revision_feedback":
             if action.get("regenerate") and value.casefold() in {"new angle", "regenerate", "skip"}:
                 value = "Create a fresh alternative using a substantially different hook, structure, and examples while preserving the original purpose."
@@ -1282,7 +1325,7 @@ async def _collect_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 return
             context.user_data.pop("pending_action", None)
             await services["content"].schedule(UUID(action["post_id"]), scheduled, admin_id)
-            await update.effective_message.reply_text("Post scheduled. The database-backed worker will publish it at that time.")
+            await update.effective_message.reply_text("✅ Post scheduled for " + scheduled.strftime("%Y-%m-%d %H:%M %Z") + ". Keep the Supabase-to-Vercel scheduled worker enabled so it is published at that time.")
         elif kind == "strategy_field":
             field = action["field"]
             if not 1 <= len(value) <= 2000:
@@ -1407,14 +1450,24 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await _view_provider(update, context)
         elif data == "mkt:generate":
             await _generate_menu(update, context)
+        elif data == "mkt:generate_am":
+            await _generate_amharic_menu(update, context)
         elif data.startswith("mkt:category:"):
             await _category_menu(update, context, data.split(":", 2)[2])
+        elif data.startswith("mkt:category_am:"):
+            await _category_menu(update, context, data.split(":", 2)[2], "Amharic (አማርኛ)")
         elif data.startswith("mkt:topic:"):
             _, _, category, alternatives = data.split(":", 3)
             await _begin_generation(update, context, category, int(alternatives), None)
+        elif data.startswith("mkt:topic_am:"):
+            _, _, category, alternatives = data.split(":", 3)
+            await _begin_generation(update, context, category, int(alternatives), None, "Amharic (አማርኛ)")
         elif data.startswith("mkt:ai_topic:"):
             _, _, category, alternatives = data.split(":", 3)
             await _generate_posts(update, context, category, int(alternatives), None)
+        elif data.startswith("mkt:ai_topic_am:"):
+            _, _, category, alternatives = data.split(":", 3)
+            await _generate_posts(update, context, category, int(alternatives), None, language="Amharic (አማርኛ)")
         elif data == "mkt:pipeline:0":
             await _show_posts(update, context, "PENDING_APPROVAL", 0)
         elif data.startswith("mkt:list:"):
@@ -1422,6 +1475,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await _show_posts(update, context, status, int(page))
         elif data.startswith("mkt:post:"):
             await _show_post(update, context, UUID(data.split(":", 2)[2]))
+        elif data.startswith("mkt:amharic:"):
+            await _create_amharic_post(update, context, UUID(data.split(":", 2)[2]))
         elif data.startswith("mkt:post_action:"):
             _, _, post_id, action = data.split(":", 3)
             await _post_action(update, context, UUID(post_id), action)

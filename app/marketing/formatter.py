@@ -1,8 +1,30 @@
 from __future__ import annotations
 
 from html import escape
+import re
 
 TELEGRAM_MESSAGE_LIMIT = 4096
+
+_CATEGORY_EMOJI = {
+    "educational_tips": "📚",
+    "research_methodology": "🔬",
+    "academic_writing": "✍️",
+    "referencing_formatting": "📝",
+    "student_mistakes": "💡",
+    "student_questions": "❓",
+    "polls_engagement": "🗳️",
+    "free_resources": "🎁",
+    "service_promotion": "📣",
+    "verified_testimonials": "⭐",
+    "referral_campaigns": "🎉",
+    "seasonal_academic": "🎓",
+    "weekly_recap": "📌",
+}
+_EMOJI_RE = re.compile(r"[\U0001F1E6-\U0001FAFF\u2600-\u27BF]")
+
+
+def _with_emoji(value: str, emoji: str) -> str:
+    return value if _EMOJI_RE.search(value) else f"{emoji} {value}"
 
 
 def _utf16_length(value: str) -> int:
@@ -42,17 +64,20 @@ def format_content(content: dict, max_length: int = TELEGRAM_MESSAGE_LIMIT) -> l
     blocks: list[tuple[str, str | None]] = []
     title = str(content.get("title", "")).strip()
     hook = str(content.get("hook", "")).strip()
+    category = str(content.get("category", ""))
     if title:
-        blocks.append((title, "b"))
+        blocks.append((_with_emoji(title, _CATEGORY_EMOJI.get(category, "✨")), "b"))
     if hook and hook != title:
         blocks.append((hook, "b"))
     for paragraph in str(content.get("body", "")).splitlines():
         paragraph = paragraph.strip()
         if paragraph:
+            if paragraph.startswith(("- ", "* ")):
+                paragraph = "• " + paragraph[2:].strip()
             blocks.append((paragraph, None))
     cta = str(content.get("call_to_action") or "").strip()
     if cta:
-        blocks.append((cta, "i"))
+        blocks.append((_with_emoji(cta, "👉"), "i"))
     hashtags = content.get("hashtags") or []
     if hashtags:
         blocks.append((" ".join(str(tag) for tag in hashtags), None))

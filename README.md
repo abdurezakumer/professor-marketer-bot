@@ -31,6 +31,8 @@ A Telegram bot and admin Mini App backed by Supabase and deployed on Vercel. Tel
 
 The migration is safe to apply before adding the Vault values; it will not trigger requests until both secrets exist. Rotate the two copies of `CRON_SECRET` together if it changes.
 
+Without `CRON_SECRET` in Vercel, `/api/cron/run` returns `503 cron_not_configured`; a scheduled post can be saved but cannot publish automatically. “Publish now” runs the guarded publishing worker immediately. Scheduling uses the marketing strategy timezone in both the bot and Mini App.
+
 ## Vercel deployment
 
 Connect the repository to the Vercel project or deploy it with the Vercel CLI. Set these Production environment variables in Vercel:

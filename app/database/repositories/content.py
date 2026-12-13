@@ -302,6 +302,15 @@ class ContentRepository:
         row = result_one(result)
         return row.get("published_at") if row else None
 
+    async def latest_publication(self, post_id: UUID) -> dict[str, Any] | None:
+        result = await self.db.execute(
+            self.db.client.table("content_publications")
+            .select("publication_status,error_code,error_message,attempted_at")
+            .eq("content_post_id", str(post_id))
+            .order("attempted_at", desc=True).limit(1)
+        )
+        return result_one(result)
+
     async def referral_campaign(self, campaign_id: UUID) -> dict[str, Any] | None:
         result = await self.db.execute(
             self.db.client.table("referral_campaigns").select("*").eq("id", str(campaign_id)).limit(1)
