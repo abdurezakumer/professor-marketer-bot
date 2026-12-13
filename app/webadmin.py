@@ -10,7 +10,7 @@ import secrets
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
@@ -398,80 +398,11 @@ async def _dispatch_action(services: dict[str, object], admin_id: int, action: s
 
     # Mutations. Each operation is separately named and only invokes existing repository rules.
     if action == "wallet.discount_create":
-        try:
-            discount_percent = Decimal(_text(params, "discount_percent")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        except (InvalidOperation, ValueError) as exc:
-            raise ValueError("Enter a valid discount percentage.") from exc
-        if not discount_percent.is_finite() or discount_percent <= 0 or discount_percent >= 100:
-            raise ValueError("Discount must be greater than 0 and less than 100 percent.")
-        reason = _text(params, "reason")
-        if len(reason) < 3 or len(reason) > 500:
-            raise ValueError("Enter a reason between 3 and 500 characters.")
-        code = f"COIN-{secrets.token_hex(5).upper()}"
-        session = await wallet.begin_discount_session(code, discount_percent, reason, admin_id)
-        session_id = UUID(str(session["id"]))
-        draft_id: UUID | None = None
-        try:
-            prompt_reason = reason[:140]
-            topic = (
-                f"System coin top-ups: {discount_percent:.2f}% off with code {code}. "
-                f"Reason: {prompt_reason}. Valid until admin ends it; invent no dates or terms."
-            )
-            generated = await services["generator"].generate(GenerationRequest(
-                topic=topic,
-                category="coin_promotions",
-                objective="Promote a coin top-up discount",
-                language="English",
-                alternatives=1,
-            ), admin_id)
-            if not generated:
-                raise RuntimeError("The AI did not return a promotion draft.")
-            draft_id = UUID(str(generated[0]["id"]))
-            promo_post = await content.get_post(draft_id)
-            if not promo_post:
-                raise RuntimeError("The AI promotion draft could not be loaded for review.")
-            structured_promo = StructuredContent.model_validate(promo_post["structured_content"])
-            promo_text = " ".join((
-                structured_promo.title, structured_promo.topic, structured_promo.hook,
-                structured_promo.body, structured_promo.call_to_action or "",
-            )).upper()
-            percent_compact = f"{format(discount_percent.normalize(), 'f')}%"
-            percent_exact = f"{discount_percent:.2f}%"
-            if code not in promo_text or (percent_compact not in promo_text and percent_exact not in promo_text):
-                exact_terms = (
-                    f"🎟 Promo code: {code} · Save {discount_percent:.2f}% on system coin top-ups. "
-                    "The offer stays active until the administrator ends the discount session."
-                )
-                revised_promo = structured_promo.model_copy(update={
-                    "body": f"{structured_promo.body.rstrip()}\n\n{exact_terms}"
-                })
-                strategy = await settings_repo.active_strategy() or {}
-                quality_review = ContentReviewer().review(
-                    revised_promo, strategy, await content.recent_summaries(),
-                )
-                revised_json = revised_promo.model_dump(mode="json")
-                generated[0] = await content.save_revision(
-                    draft_id, revised_json, "\n\n---\n\n".join(format_content(revised_json)),
-                    "Append exact coin discount terms", promo_post.get("provider_key") or "gemini",
-                    promo_post.get("model_id") or "manual", admin_id, quality_review,
-                )
-            active = await wallet.activate_discount_session(session_id, draft_id)
-            try:
-                await settings_repo.audit(
-                    admin_id, "coin_discount_session_created", "coin_discount_session", str(session_id),
-                    metadata={"promo_code": code, "discount_percent": str(discount_percent), "content_post_id": str(draft_id)},
-                )
-            except Exception as audit_error:
-                logger.warning("Coin discount session audit event could not be saved (%s)", type(audit_error).__name__)
-            return {"session": active, "promotion_post": generated[0]}
-        except Exception as exc:
-            try:
-                await wallet.fail_discount_session(session_id, draft_id)
-            except Exception:
-                logger.exception("Could not close a failed coin discount generation session")
-            if isinstance(exc, ValueError):
-                raise
-            raise ValueError("The promotion could not be generated, so this promo code was not activated. Check AI settings and retry.") from exc
+        from app.wallet.promotions import create_discount_promotion
+
+        return await create_discount_promotion(
+            services, admin_id, Decimal(_text(params, "discount_percent")), _text(params, "reason"),
+        )
     if action == "wallet.discount_end":
         session_id = UUID(_text(params, "id"))
         ended = await wallet.end_discount_session(session_id, admin_id)
@@ -838,10 +769,9 @@ class MiniAppRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         script_policy = f"'nonce-{nonce}' https://telegram.org" if nonce else "'none'"
-        self.send_header("Content-Security-Policy", f"default-src 'none'; script-src {script_policy}; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", f"default-src 'none'; script-src {script_policy}; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'")
         self.end_headers()
         self.wfile.write(body)
 

@@ -101,7 +101,8 @@ def _main_keyboard() -> InlineKeyboardMarkup:
         [_button("Published Posts", "mkt:published:0"), _button("Marketing Strategy", "mkt:strategy")],
         [_button("Analytics and Reports", "mkt:analytics"), _button("System Status", "mkt:status")],
         [_button("Required Channels", "channel:admin")],
-        [_button("Coin Top-Ups", "walletadmin:home"), _button("Referral", "refadmin:home")],
+        [_button("Coin Top-Ups", "walletadmin:home"), _button("Coin Discounts", "walletadmin:discounts")],
+        [_button("Referral", "refadmin:home")],
         [_button("CRM & Customers", "crma:home")],
         [_button("📋 Academic Projects", "project:admin:list")],
         [_button("👩‍💻 Project Staff", "project:admin:staff")],
@@ -657,6 +658,7 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not await require_admin(update, config.admin_ids):
         return
     context.user_data.pop("pending_action", None)
+    context.user_data.pop("wallet_admin_discount_pending", None)
     message = "Admin Dashboard\nChoose a section below."
     if not config.telegram_webapp_url:
         message += "\n\nThe Admin Mini App button is unavailable until a public HTTPS URL is configured."
@@ -1399,9 +1401,11 @@ async def _handle_customer_dashboard_input(update: Update, context: ContextTypes
 async def _collect_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     from app.telegram.referral_handlers import handle_pending_referral_text
     from app.crm.telegram import crm_text_input
-    from app.wallet.telegram import wallet_text_input
+    from app.wallet.telegram import wallet_admin_text_input, wallet_text_input
     from app.academic_projects.telegram import project_text_input
 
+    if await wallet_admin_text_input(update, context):
+        return
     if await wallet_text_input(update, context):
         return
     if await project_text_input(update, context):
@@ -1578,6 +1582,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
     await query.answer()
     context.user_data.pop("pending_action", None)
+    context.user_data.pop("wallet_admin_discount_pending", None)
     data = query.data or ""
     try:
         if data == "mkt:main":

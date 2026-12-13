@@ -65,13 +65,12 @@ class handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         script_policy = f"'nonce-{nonce}' https://telegram.org" if nonce else "'none'"
         self.send_header(
             "Content-Security-Policy",
             f"default-src 'none'; script-src {script_policy}; style-src 'unsafe-inline'; "
-            "connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'",
+            "connect-src 'self'; img-src 'self' data:; base-uri 'none'",
         )
         self.end_headers()
         if not head_only:

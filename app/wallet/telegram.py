@@ -466,6 +466,8 @@ async def wallet_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
     await query.answer()
     data = query.data or ""
+    if data not in {"walletadmin:discount_create", "walletadmin:discount_cancel"}:
+        context.user_data.pop("wallet_admin_discount_pending", None)
     service = _services(context)["wallet"]
     try:
         if data == "walletadmin:home":
@@ -476,8 +478,35 @@ async def wallet_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 text = "<b>System Coin Top-Ups</b>\nNo pending top-up requests."
             else:
                 text = f"<b>System Coin Top-Ups</b>\n{len(requests)} pending request(s). Review payment details before approval."
+            rows.append([_button("Coin Discounts", "walletadmin:discounts")])
             rows.append([_button("Admin Dashboard", "mkt:main")])
             await _show(update, text, InlineKeyboardMarkup(rows))
+        elif data == "walletadmin:discounts" or data.startswith("walletadmin:discounts:"):
+            try:
+                page = int(data.rsplit(":", 1)[1]) if data != "walletadmin:discounts" else 0
+            except ValueError:
+                page = 0
+            await show_discount_sessions(update, context, max(0, page))
+        elif data == "walletadmin:discount_create":
+            context.user_data["wallet_admin_discount_pending"] = {"stage": "percentage"}
+            await _show(
+                update,
+                "<b>Create coin discount</b>\nSend the discount percentage, from 0.01 to 99.99. I’ll create one promo code and one AI promotion draft.",
+                _discount_cancel_keyboard(),
+            )
+        elif data == "walletadmin:discount_cancel":
+            context.user_data.pop("wallet_admin_discount_pending", None)
+            await show_discount_sessions(update, context, 0)
+        elif data.startswith("walletadmin:discount_end:"):
+            session_id = UUID(data.rsplit(":", 1)[1])
+            ended = await service.end_discount_session(session_id, update.effective_user.id)
+            try:
+                await _services(context)["settings"].audit(
+                    update.effective_user.id, "coin_discount_session_ended", "coin_discount_session", str(session_id),
+                )
+            except Exception as audit_error:
+                logger.warning("Coin discount session end audit event could not be saved (%s)", type(audit_error).__name__)
+            await show_discount_sessions(update, context, 0, notice=f"Ended promo code {escape(str(ended['promo_code']))}.")
         elif data.startswith("walletadmin:review:"):
             request_id = UUID(data.split(":", 2)[2])
             request = await service.topup_request(request_id)
@@ -567,10 +596,137 @@ async def wallet_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 logger.info("Customer could not be notified about top-up decision", extra={"error_type": type(exc).__name__})
             await _show(update, admin_message, InlineKeyboardMarkup([[_button("Pending Top-Ups", "walletadmin:home"), _button("Admin Dashboard", "mkt:main")]]))
     except (ValueError, InvalidOperation) as exc:
-        await _show(update, escape(str(exc)), InlineKeyboardMarkup([[_button("Pending Top-Ups", "walletadmin:home")]]))
+        await _show(update, escape(str(exc)), InlineKeyboardMarkup([
+            [_button("Discount Sessions", "walletadmin:discounts"), _button("Pending Top-Ups", "walletadmin:home")],
+        ]))
     except Exception as exc:
         logger.exception("Wallet administrator action failed", extra={"callback_prefix": data.split(":", 2)[:2]})
-        await _show(update, "The wallet action could not be completed. Confirm migrations 005, 006, 016, 017, and 021 are applied, then try again.", InlineKeyboardMarkup([[_button("Pending Top-Ups", "walletadmin:home")]]))
+        await _show(update, "The wallet action could not be completed. Confirm migrations 005, 006, 016, 017, and 021 are applied, then try again.", InlineKeyboardMarkup([
+            [_button("Discount Sessions", "walletadmin:discounts"), _button("Pending Top-Ups", "walletadmin:home")],
+        ]))
+
+
+def _discount_cancel_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[_button("Cancel", "walletadmin:discount_cancel")]])
+
+
+async def show_discount_sessions(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, page: int = 0, notice: str | None = None,
+) -> None:
+    service = _services(context)["wallet"]
+    page_size = 8
+    sessions = await service.list_discount_sessions(page, page_size)
+    lines = ["<b>🪙 Coin discount sessions</b>", "Create a code here or from the Admin Mini App. Active codes stay valid until ended."]
+    if notice:
+        lines.extend(["", escape(notice)])
+    if sessions:
+        for session in sessions:
+            status = str(session.get("status") or "UNKNOWN").replace("_", " ").title()
+            percent = Decimal(str(session.get("discount_percent") or 0))
+            code = escape(str(session.get("promo_code") or ""))
+            reason = escape(str(session.get("reason") or "")[:180])
+            lines.append(f"\n<b>{code}</b> · {percent:.2f}% · {escape(status)}\n{reason}")
+    else:
+        lines.append("\nNo discount sessions yet.")
+
+    rows: list[list[InlineKeyboardButton]] = [[_button("➕ Create Discount Code", "walletadmin:discount_create")]]
+    for session in sessions:
+        session_id = str(session["id"])
+        code = str(session.get("promo_code") or "coin discount")
+        if session.get("status") == "ACTIVE":
+            rows.append([_button(f"End {code}"[:60], f"walletadmin:discount_end:{session_id}")])
+        if session.get("content_post_id"):
+            rows.append([_button(f"Review promo draft · {code}"[:60], f"mkt:post:{session['content_post_id']}")])
+    pager: list[InlineKeyboardButton] = []
+    if page > 0:
+        pager.append(_button("‹ Previous", f"walletadmin:discounts:{page - 1}"))
+    if len(sessions) == page_size:
+        pager.append(_button("Next ›", f"walletadmin:discounts:{page + 1}"))
+    if pager:
+        rows.append(pager)
+    rows.extend([
+        [_button("Pending Top-Ups", "walletadmin:home")],
+        [_button("Admin Dashboard", "mkt:main")],
+    ])
+    await _show(update, "\n".join(lines), InlineKeyboardMarkup(rows))
+
+
+async def wallet_admin_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    action = context.user_data.get("wallet_admin_discount_pending")
+    message = update.effective_message
+    user = update.effective_user
+    if not isinstance(action, dict) or not message or not user:
+        return False
+    config = _services(context)["config"]
+    if not await require_admin(update, config.admin_ids):
+        context.user_data.pop("wallet_admin_discount_pending", None)
+        return True
+    if not update.effective_chat or update.effective_chat.type != "private":
+        return False
+
+    value = (message.text or "").strip()
+    if action.get("stage") == "percentage":
+        try:
+            percent = Decimal(value.removesuffix("%").strip()).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        except (InvalidOperation, ValueError):
+            await message.reply_text("Send a percentage such as 10 or 15.5.", reply_markup=_discount_cancel_keyboard())
+            return True
+        if not percent.is_finite() or percent <= 0 or percent >= 100:
+            await message.reply_text("Discount must be from 0.01% to 99.99%.", reply_markup=_discount_cancel_keyboard())
+            return True
+        action.update({"stage": "reason", "discount_percent": str(percent)})
+        context.user_data["wallet_admin_discount_pending"] = action
+        await message.reply_text(
+            "Now send the reason for the promotion (3–500 characters). The AI will use it when writing the Telegram promotion.",
+            reply_markup=_discount_cancel_keyboard(),
+        )
+        return True
+
+    if action.get("stage") != "reason":
+        context.user_data.pop("wallet_admin_discount_pending", None)
+        await message.reply_text("That discount setup expired. Open Coin Discounts and start again.")
+        return True
+    if not 3 <= len(value) <= 500:
+        await message.reply_text("Send a reason between 3 and 500 characters.", reply_markup=_discount_cancel_keyboard())
+        return True
+
+    context.user_data.pop("wallet_admin_discount_pending", None)
+    await message.reply_text("Generating one promo code and one AI promotion draft…")
+    try:
+        from app.wallet.promotions import create_discount_promotion
+
+        result = await create_discount_promotion(
+            _services(context), user.id, Decimal(str(action["discount_percent"])), value,
+        )
+    except ValueError as exc:
+        await message.reply_text(
+            f"<b>Discount not activated</b>\n{escape(str(exc))}",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[_button("Coin Discounts", "walletadmin:discounts")]]),
+        )
+        return True
+    except Exception as exc:
+        logger.exception("Telegram coin discount creation failed", extra={"error_type": type(exc).__name__})
+        await message.reply_text(
+            "The discount could not be created. The code is not active; check AI and database settings, then try again.",
+            reply_markup=InlineKeyboardMarkup([[_button("Coin Discounts", "walletadmin:discounts")]]),
+        )
+        return True
+
+    session = result["session"]
+    post = result["promotion_post"]
+    code = escape(str(session["promo_code"]))
+    percent = Decimal(str(session["discount_percent"]))
+    post_id = str(post["id"])
+    text = (
+        f"<b>Discount active: {percent:.2f}% off</b>\nPromo code: <code>{code}</code>\n"
+        f"AI promotion draft: {escape(str(post.get('title') or 'Coin discount promotion'))}. "
+        "The draft is in the content pipeline for admin review."
+    )
+    await message.reply_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup([
+        [_button("Open Promotion Draft", f"mkt:post:{post_id}")],
+        [_button("Coin Discounts", "walletadmin:discounts"), _button("Admin Dashboard", "mkt:main")],
+    ]))
 
 
 def register_wallet_handlers(application: Application) -> None:
