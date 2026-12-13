@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import calendar as month_calendar
 import logging
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 from decimal import Decimal, InvalidOperation
 from html import escape
 from typing import Any
@@ -23,6 +24,7 @@ from app.marketing.formatter import format_content
 from app.marketing.localization import create_amharic_version
 from app.marketing.reviewer import ContentReviewer
 from app.publishing.worker import PublishingWorker
+from app.publishing.telegram_native import cancel_post_schedule, schedule_post
 from app.referrals.attribution import parse_referral_start_parameter
 from app.security import require_admin
 
@@ -857,10 +859,27 @@ async def _show_post(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id
     except Exception:
         previews = [escape(str(post.get("rendered_content", ""))[:2500])]
     quality = post.get("quality_review") or {}
+    scheduled_job = None
     lines = [
         f"Status: {escape(post.get('status', 'UNKNOWN'))} · revision {post.get('current_revision', 1)}",
         f"Category: {escape(post.get('category', ''))} · objective: {escape(post.get('objective', ''))}",
     ]
+    if post.get("status") == "SCHEDULED" and post.get("scheduled_at"):
+        lines.append(f"Scheduled for: {escape(str(post['scheduled_at'])[:16].replace('T', ' '))}")
+        try:
+            scheduled_job = await services["content"].scheduled_job(post_id)
+            if scheduled_job and scheduled_job.get("scheduler_backend") == "TELEGRAM":
+                lines.append("Delivery: Telegram's native scheduled-message queue; bot accounts cannot cancel this queue.")
+                if not scheduled_job.get("telegram_scheduled_message_ids"):
+                    lines.append("Schedule check needed: Telegram's response was uncertain. Contact an administrator before retrying.")
+                try:
+                    when = datetime.fromisoformat(str(post.get("scheduled_at", "")).replace("Z", "+00:00"))
+                    if when.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+                        lines.append("The scheduled time has passed. Check the channel before confirming its delivery below.")
+                except ValueError:
+                    pass
+        except Exception:
+            pass
     if quality.get("blocking_issues"):
         lines.append("<b>Review blocks approval:</b> " + escape("; ".join(quality["blocking_issues"])))
     elif quality.get("warnings"):
@@ -881,7 +900,17 @@ async def _show_post(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id
         rows.append([_button("Schedule", f"mkt:post_action:{post_id}:schedule"), _button("Publish now", f"mkt:post_action:{post_id}:publish")])
         rows.append([_button("Edit draft", f"mkt:post_action:{post_id}:edit")])
     elif status == "SCHEDULED":
-        rows.append([_button("Cancel schedule", f"mkt:post_action:{post_id}:cancel")])
+        if scheduled_job and scheduled_job.get("scheduler_backend") == "TELEGRAM":
+            try:
+                scheduled_at = datetime.fromisoformat(str(post.get("scheduled_at", "")).replace("Z", "+00:00"))
+                is_due = scheduled_at.astimezone(timezone.utc) <= datetime.now(timezone.utc)
+            except ValueError:
+                is_due = False
+            if is_due:
+                rows.append([_button("Confirm published", f"mkt:nr:{post_id}:Y")])
+                rows.append([_button("Not published · reopen", f"mkt:nr:{post_id}:N")])
+        else:
+            rows.append([_button("Cancel schedule", f"mkt:post_action:{post_id}:cancel")])
     elif status == "RECONCILIATION_REQUIRED":
         rows.append([_button("Confirm published", f"mkt:resolve:{post_id}:CONFIRMED_PUBLISHED")])
         rows.append([_button("Confirm not published", f"mkt:resolve:{post_id}:CONFIRMED_NOT_PUBLISHED")])
@@ -911,6 +940,94 @@ async def _create_amharic_post(update: Update, context: ContextTypes.DEFAULT_TYP
         logger.warning("Amharic post generation failed", extra={"error_type": type(exc).__name__})
         message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "The Amharic draft could not be created. Check the AI and database configuration."
         await _present(update, escape(message), InlineKeyboardMarkup([[_button("Open source post", f"mkt:post:{post_id}")], _back()]))
+
+
+async def _schedule_calendar(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, post_id: UUID,
+    year: int | None = None, month: int | None = None,
+) -> None:
+    services = _services(context)
+    strategy = await services["settings"].active_strategy()
+    timezone_name = (strategy or {}).get("default_timezone") or services["config"].default_timezone
+    zone = ZoneInfo(timezone_name)
+    today = datetime.now(zone).date()
+    year, month = year or today.year, month or today.month
+    if not 1 <= month <= 12 or date(year, month, 1) < date(today.year, today.month, 1):
+        year, month = today.year, today.month
+    first_weekday, days_in_month = month_calendar.monthrange(year, month)
+    rows: list[list[InlineKeyboardButton]] = []
+    navigation = []
+    if (year, month) > (today.year, today.month):
+        previous = date(year, month, 1).replace(day=1)
+        previous = date(previous.year - (previous.month == 1), 12 if previous.month == 1 else previous.month - 1, 1)
+        navigation.append(_button("‹", f"mkt:sc:{post_id}:{previous.year:04d}{previous.month:02d}"))
+    navigation.append(_button(date(year, month, 1).strftime("%B %Y"), "mkt:snoop"))
+    next_month = date(year + (month == 12), 1 if month == 12 else month + 1, 1)
+    navigation.append(_button("›", f"mkt:sc:{post_id}:{next_month.year:04d}{next_month.month:02d}"))
+    rows.append(navigation)
+
+    week: list[InlineKeyboardButton] = []
+    for _ in range(first_weekday):
+        week.append(_button("·", "mkt:snoop"))
+    for day in range(1, days_in_month + 1):
+        selected = date(year, month, day)
+        callback = "mkt:snoop" if selected < today else f"mkt:sd:{post_id}:{selected:%Y%m%d}"
+        week.append(_button(f"{day:02d}", callback))
+        if len(week) == 7:
+            rows.append(week)
+            week = []
+    if week:
+        week.extend(_button("·", "mkt:snoop") for _ in range(7 - len(week)))
+        rows.append(week)
+    rows.append([_button("Cancel", f"mkt:post:{post_id}")])
+    text = f"<b>Choose a publication date</b>\n{escape(timezone_name)} · Monday to Sunday\n<code>Mo Tu We Th Fr Sa Su</code>"
+    await _present(update, text, InlineKeyboardMarkup(rows))
+
+
+async def _schedule_times(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id: UUID, selected: date) -> None:
+    services = _services(context)
+    strategy = await services["settings"].active_strategy()
+    timezone_name = (strategy or {}).get("default_timezone") or services["config"].default_timezone
+    zone = ZoneInfo(timezone_name)
+    now = datetime.now(zone)
+    options = [time(9), time(12), time(15), time(18), time(21)]
+    rows: list[list[InlineKeyboardButton]] = []
+    available = [option for option in options if datetime.combine(selected, option, zone) > now]
+    for index in range(0, len(available), 2):
+        rows.append([
+            _button(option.strftime("%H:%M"), f"mkt:st:{post_id}:{selected:%Y%m%d}:{option:%H%M}")
+            for option in available[index:index + 2]
+        ])
+    rows.append([_button("Enter another time", f"mkt:sct:{post_id}:{selected:%Y%m%d}")])
+    rows.append([_button("Choose another date", f"mkt:sc:{post_id}:{selected:%Y%m}")])
+    text = f"<b>Choose a time</b>\n{selected:%A, %B %d, %Y}\nTimezone: {escape(timezone_name)}"
+    await _present(update, text, InlineKeyboardMarkup(rows))
+
+
+async def _save_scheduled_post(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id: UUID, scheduled_at: datetime) -> None:
+    services = _services(context)
+    post = await services["content"].get_post(post_id)
+    if not post or post.get("status") != "APPROVED":
+        await _present(update, "Only approved posts can be scheduled.", InlineKeyboardMarkup([_back()]))
+        return
+    try:
+        result = await schedule_post(
+            services["config"], services["content"], context.bot, post, scheduled_at, _admin_id(update),
+            worker_available=bool(getattr(services.get("worker"), "running", False)),
+        )
+        await services["settings"].audit(
+            _admin_id(update), "content_post_scheduled", "content_post", str(post_id),
+            metadata={"backend": result.get("scheduler_backend", "WORKER"), "scheduled_at": scheduled_at.isoformat()},
+        )
+        if result.get("scheduler_backend") == "TELEGRAM":
+            message = f"✅ Telegram scheduled this post for {scheduled_at.strftime('%Y-%m-%d %H:%M %Z')}. It will publish without Vercel Cron. Telegram does not let bots cancel native schedules; after the time, check the channel and confirm delivery here."
+        else:
+            message = f"✅ Post queued for {scheduled_at.strftime('%Y-%m-%d %H:%M %Z')} using the database worker."
+        await _present(update, message, InlineKeyboardMarkup([[_button("Open scheduled post", f"mkt:post:{post_id}")], _back()]))
+    except Exception as exc:
+        logger.warning("Unable to schedule content post", extra={"error_type": type(exc).__name__})
+        message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "The post could not be scheduled. Check Telegram API credentials and the publishing channel."
+        await _present(update, escape(message), InlineKeyboardMarkup([[_button("Open post", f"mkt:post:{post_id}")], _back()]))
 
 
 async def _post_action(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id: UUID, action: str) -> None:
@@ -967,12 +1084,9 @@ async def _post_action(update: Update, context: ContextTypes.DEFAULT_TYPE, post_
                 logger.warning("Unable to queue immediate post", extra={"error_type": type(exc).__name__})
                 await _present(update, escape(str(exc)) if isinstance(exc, ValueError) else "The post could not be queued. Check the channel configuration and database.", InlineKeyboardMarkup([_back()]))
         else:
-            strategy = await services["settings"].active_strategy()
-            timezone_name = (strategy or {}).get("default_timezone") or services["config"].default_timezone
-            context.user_data["pending_action"] = {"kind": "schedule_datetime", "post_id": str(post_id), "timezone": timezone_name}
-            await _present(update, f"Send the publication time as YYYY-MM-DD HH:MM in {escape(timezone_name)}.", InlineKeyboardMarkup([_back()]))
+            await _schedule_calendar(update, context, post_id)
     elif action == "cancel":
-        await services["content"].cancel_schedule(post_id, admin_id)
+        await cancel_post_schedule(services["content"], post_id, admin_id)
         await _present(update, "Scheduled post cancelled and returned to Approved.", InlineKeyboardMarkup([[_button("Open post", f"mkt:post:{post_id}")], _back()]))
     elif action == "recover":
         if status != "FAILED":
@@ -1137,6 +1251,7 @@ async def _show_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         f"Active provider: {escape(active['active_provider'])} / <code>{escape(active['active_model_id'])}</code> ({configured})",
         f"Scheduler: {scheduler} · last poll {escape(last_poll)}",
         f"Vercel scheduled trigger: {'configured' if services['config'].cron_secret.get_secret_value() else 'missing CRON_SECRET'}",
+        f"Telegram native scheduling: {'configured' if config.telegram_mtproto_configured else 'needs TELEGRAM_API_ID and TELEGRAM_API_HASH'}",
         f"Channel: {channel}",
         f"Last successful publication: {escape(str(last_published or 'none recorded'))}",
         "Jobs: " + ", ".join(f"{escape(key.lower())} {value}" for key, value in sorted(counts.items())) if counts else "Jobs: none recorded",
@@ -1324,8 +1439,21 @@ async def _collect_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 await update.effective_message.reply_text("Choose a future time.")
                 return
             context.user_data.pop("pending_action", None)
-            await services["content"].schedule(UUID(action["post_id"]), scheduled, admin_id)
-            await update.effective_message.reply_text("✅ Post scheduled for " + scheduled.strftime("%Y-%m-%d %H:%M %Z") + ". Keep the Supabase-to-Vercel scheduled worker enabled so it is published at that time.")
+            await _save_scheduled_post(update, context, UUID(action["post_id"]), scheduled)
+        elif kind == "schedule_custom_time":
+            try:
+                chosen_time = datetime.strptime(value, "%H:%M").time()
+                chosen_date = date.fromisoformat(action["date"])
+                zone = ZoneInfo(action["timezone"])
+                scheduled = datetime.combine(chosen_date, chosen_time, zone)
+            except (ValueError, KeyError):
+                await update.effective_message.reply_text("Use HH:MM, for example 14:30.")
+                return
+            if scheduled <= datetime.now(timezone.utc):
+                await update.effective_message.reply_text("Choose a future time.")
+                return
+            context.user_data.pop("pending_action", None)
+            await _save_scheduled_post(update, context, UUID(action["post_id"]), scheduled)
         elif kind == "strategy_field":
             field = action["field"]
             if not 1 <= len(value) <= 2000:
@@ -1475,6 +1603,39 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await _show_posts(update, context, status, int(page))
         elif data.startswith("mkt:post:"):
             await _show_post(update, context, UUID(data.split(":", 2)[2]))
+        elif data == "mkt:snoop":
+            return
+        elif data.startswith("mkt:sc:"):
+            _, _, post_id, year_month = data.split(":", 3)
+            await _schedule_calendar(update, context, UUID(post_id), int(year_month[:4]), int(year_month[4:]))
+        elif data.startswith("mkt:sd:"):
+            _, _, post_id, day = data.split(":", 3)
+            await _schedule_times(update, context, UUID(post_id), datetime.strptime(day, "%Y%m%d").date())
+        elif data.startswith("mkt:st:"):
+            _, _, post_id, day, hhmm = data.split(":", 4)
+            strategy = await _services(context)["settings"].active_strategy()
+            timezone_name = (strategy or {}).get("default_timezone") or _services(context)["config"].default_timezone
+            scheduled = datetime.combine(datetime.strptime(day, "%Y%m%d").date(), time(int(hhmm[:2]), int(hhmm[2:])), ZoneInfo(timezone_name))
+            await _save_scheduled_post(update, context, UUID(post_id), scheduled)
+        elif data.startswith("mkt:nr:"):
+            _, _, post_id, outcome = data.split(":", 3)
+            outcome = {"Y": "CONFIRMED_PUBLISHED", "N": "CONFIRMED_NOT_PUBLISHED"}.get(outcome, "")
+            if not outcome:
+                raise ValueError("Unknown Telegram schedule resolution.")
+            result = await _services(context)["content"].resolve_telegram_schedule(UUID(post_id), outcome, _admin_id(update))
+            if not result:
+                await _present(update, "The Telegram schedule is no longer awaiting confirmation.", InlineKeyboardMarkup([[_button("Open post", f"mkt:post:{post_id}")], _back()]))
+            else:
+                await _show_post(update, context, UUID(post_id))
+        elif data.startswith("mkt:sct:"):
+            _, _, post_id, day = data.split(":", 3)
+            strategy = await _services(context)["settings"].active_strategy()
+            timezone_name = (strategy or {}).get("default_timezone") or _services(context)["config"].default_timezone
+            context.user_data["pending_action"] = {
+                "kind": "schedule_custom_time", "post_id": post_id,
+                "date": datetime.strptime(day, "%Y%m%d").date().isoformat(), "timezone": timezone_name,
+            }
+            await _present(update, f"Send a time as HH:MM in {escape(timezone_name)}, for example 14:30.", InlineKeyboardMarkup([[_button("Choose another date", f"mkt:sc:{post_id}:{day[:6]}")], _back()]), parse_mode=None)
         elif data.startswith("mkt:amharic:"):
             await _create_amharic_post(update, context, UUID(data.split(":", 2)[2]))
         elif data.startswith("mkt:post_action:"):

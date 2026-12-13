@@ -19,7 +19,7 @@ A Telegram bot and admin Mini App backed by Supabase and deployed on Vercel. Tel
 
 ## Supabase setup
 
-1. Create the Supabase project and apply migrations in order. Migration 010 enables the durable Telegram webhook queue. Migration 011 adds the Supabase Cron trigger for the Vercel worker. Migration 012 adds project-type-specific submission requirements. Migration 013 adds project staff offers and fixed-price coin payments. Migration 014 adds academic-level choices, explicit skipped-field tracking, and the corresponding submission checks. Migration 015 deletes abandoned draft projects after seven days of inactivity, using Supabase Cron hourly. Migration 016 adds CBE receipt data and checks. Migration 017 requires an image receipt, disables automated top-up credits, stores new top-up images in the private file channel, and creates a shared registry to prevent exact image reuse. Migration 018 adds image-only receipt submission and manual approval or rejection for external project quotations. Migration 019 refreshes the Gemini model catalog and switches retired Gemini 2.5 selections to Gemini 3.5 Flash-Lite. Apply outstanding migrations in order; if 001–016 are already applied, apply 017, 018, and 019. If 018 is already applied, apply only [`migrations/019_gemini_model_refresh.sql`](migrations/019_gemini_model_refresh.sql).
+1. Create the Supabase project and apply migrations in order. Migration 010 enables the durable Telegram webhook queue. Migration 011 adds the Supabase Cron trigger for the Vercel worker. Migration 012 adds project-type-specific submission requirements. Migration 013 adds project staff offers and fixed-price coin payments. Migration 014 adds academic-level choices, explicit skipped-field tracking, and the corresponding submission checks. Migration 015 deletes abandoned draft projects after seven days of inactivity, using Supabase Cron hourly. Migration 016 adds CBE receipt data and checks. Migration 017 requires an image receipt, disables automated top-up credits, stores new top-up images in the private file channel, and creates a shared registry to prevent exact image reuse. Migration 018 adds image-only receipt submission and manual approval or rejection for external project quotations. Migration 019 refreshes the Gemini model catalog and switches retired Gemini 2.5 selections to Gemini 3.5 Flash-Lite. Migration 020 adds Telegram-native channel scheduling so approved posts can be scheduled without a Vercel Cron trigger. Apply outstanding migrations in order; if 001–016 are already applied, apply 017–020. If 019 is already applied, apply only [`migrations/020_telegram_native_scheduling.sql`](migrations/020_telegram_native_scheduling.sql).
 
    Draft expiry deletes the project and its database records, including file references. Telegram storage-channel copies are separate messages and cannot be deleted by this database job; the Telegram Bot API only permits message deletion within 48 hours.
 2. In Supabase Dashboard → Vault, add two secrets:
@@ -31,7 +31,7 @@ A Telegram bot and admin Mini App backed by Supabase and deployed on Vercel. Tel
 
 The migration is safe to apply before adding the Vault values; it will not trigger requests until both secrets exist. Rotate the two copies of `CRON_SECRET` together if it changes.
 
-Without `CRON_SECRET` in Vercel, `/api/cron/run` returns `503 cron_not_configured`; a scheduled post can be saved but cannot publish automatically. “Publish now” runs the guarded publishing worker immediately. Scheduling uses the marketing strategy timezone in both the bot and Mini App.
+If you use Vercel Cron, `/api/cron/run` requires `CRON_SECRET` and its matching Supabase Vault secret. Channel scheduling also supports Telegram's server-side scheduled-message queue and does not need Cron. For that path, set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from [my.telegram.org](https://my.telegram.org) in Vercel; the bot token and channel admin permissions are still required. The Telegram app credentials are separate from `TELEGRAM_BOT_TOKEN`. Apply migration 020 before enabling native scheduling. The bot's **Schedule** button opens an inline calendar followed by time buttons; scheduling uses the marketing strategy timezone. If both native Telegram credentials and the worker trigger are configured, channel posts use Telegram's native queue. Telegram's API lets bots enqueue a scheduled message but restricts schedule-history and deletion methods to user accounts, so a queued post cannot be cancelled through the bot. After its scheduled time, an admin checks the channel and confirms delivery in the bot or Mini App; this updates the database record.
 
 ## Vercel deployment
 
@@ -39,6 +39,8 @@ Connect the repository to the Vercel project or deploy it with the Vercel CLI. S
 
 ```dotenv
 TELEGRAM_BOT_TOKEN=...
+TELEGRAM_API_ID=... # optional; enables Telegram server-side post scheduling
+TELEGRAM_API_HASH=... # optional; use with TELEGRAM_API_ID
 TELEGRAM_ADMIN_IDS=123456789
 TELEGRAM_CHANNEL_ID=@your_channel
 TELEGRAM_PROJECT_STORAGE_CHANNEL_ID=-1001234567890
@@ -97,4 +99,4 @@ Set `TELEGRAM_PROJECT_STORAGE_CHANNEL_ID` to a private Telegram channel that onl
 
 Apply SQL migrations manually; the application never runs migrations on startup. Migration 011 uses Supabase Vault values named `vercel_app_url` and `vercel_cron_secret`. Do not store secrets in source control, migration files, or public database settings.
 
-The bot can generate marketing drafts, but Telegram channel posting is only done after explicit approval. CRM messages respect stored preferences, claim leases, and retry/reconciliation rules. Keep AI provider model identifiers current in the Supabase model catalog; a configured key does not guarantee access to every model.
+The bot can generate marketing drafts, but Telegram channel posting is only done after explicit approval. CRM messages respect stored preferences, claim leases, and retry/reconciliation rules. To use Gemini for post drafting, revisions, Amharic versions, content calendars, and CRM recommendations, set `GEMINI_API_KEY` in Vercel and select Gemini in Admin → AI Provider Settings. These features share the active provider/model selection and validate structured output with one repair attempt. Keep model identifiers current in the Supabase catalog; a configured key does not guarantee access to every model.

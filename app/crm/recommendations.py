@@ -5,9 +5,9 @@ import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
-from pydantic import ValidationError
-
 from app.ai.registry import ProviderRegistry
+from app.ai.schemas import ProviderFailure
+from app.ai.structured_output import generate_validated_structured
 from app.config import Settings
 
 
@@ -48,6 +48,8 @@ async def generate_crm_recommendations(
     active = await settings_repository.active_provider()
     provider_key = active["active_provider"]
     model_id = active["active_model_id"]
+    if not registry.is_configured(provider_key):
+        raise ValueError(f"{provider_key.title()} API key is not configured in the bot environment.")
     model = await settings_repository.model(provider_key, model_id)
     if not model or model.get("availability_status") != "AVAILABLE":
         raise ValueError("The selected AI model is unavailable. Choose an available model in AI Provider Settings.")
@@ -61,32 +63,33 @@ async def generate_crm_recommendations(
         "follow-up counts": metrics.get("followups", {}),
         "verified referral counts": metrics.get("referrals", {}),
     }
-    response = await provider.generate_structured(
-        model_id=model_id,
-        system_prompt=(
-            "You are an internal marketing analyst. Return only the requested structured data. "
-            "Use only the supplied aggregate metrics to choose relevant actions. Do not restate metric values, "
-            "invent facts, customers, testimonials, grades, service demand, or referral performance. "
-            "Write proposals as experiments, not factual claims. Do not write promotional copy or promise academic results."
-        ),
-        user_prompt=(
-            "Prepare three to five internal marketing recommendations, content topics, and measurable experiments. "
-            "For measure, name a tracked metric without inventing a target value. Data may be sparse; recommendations "
-            "should be described as hypotheses. Use only these aggregate CRM metrics:\n" +
-            json.dumps(prompt_metrics, ensure_ascii=False, sort_keys=True, default=str)
-        ),
-        max_output_tokens=min(config.ai_max_output_tokens, 1400),
-        parameters=active.get("generation_parameters") or {},
-        response_schema=CRMMarketingRecommendations,
-    )
-    text = response.text.strip()
-    if text.startswith("```"):
-        text = text.split("\n", 1)[-1].removesuffix("```").strip()
     try:
-        report = CRMMarketingRecommendations.model_validate_json(text)
-    except (ValueError, ValidationError):
+        response, report = await generate_validated_structured(
+            provider,
+            model_id=model_id,
+            system_prompt=(
+                "You are an internal marketing analyst. Return only the requested structured data. "
+                "Use only the supplied aggregate metrics to choose relevant actions. Do not restate metric values, "
+                "invent facts, customers, testimonials, grades, service demand, or referral performance. "
+                "Write proposals as experiments, not factual claims. Do not write promotional copy or promise academic results."
+            ),
+            user_prompt=(
+                "Prepare three to five internal marketing recommendations, content topics, and measurable experiments. "
+                "For measure, name a tracked metric without inventing a target value. Data may be sparse; recommendations "
+                "should be described as hypotheses. Use only these aggregate CRM metrics:\n" +
+                json.dumps(prompt_metrics, ensure_ascii=False, sort_keys=True, default=str)
+            ),
+            max_output_tokens=min(config.ai_max_output_tokens, 1400),
+            parameters=active.get("generation_parameters") or {},
+            response_schema=CRMMarketingRecommendations,
+        )
+    except ProviderFailure as exc:
         if usage_logger:
-            await usage_logger(response, model, "crm_marketing_recommendations", "invalid_output")
+            await usage_logger(exc.response, model, "crm_marketing_recommendations", exc.error_code)
+        raise
+    except ValueError:
+        if usage_logger:
+            await usage_logger(None, model, "crm_marketing_recommendations", "invalid_output")
         raise
     if usage_logger:
         await usage_logger(response, model, "crm_marketing_recommendations", None)

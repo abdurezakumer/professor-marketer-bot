@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     )
 
     telegram_bot_token: SecretStr = SecretStr("")
+    telegram_api_id: str = ""
+    telegram_api_hash: SecretStr = SecretStr("")
     telegram_admin_ids: str = ""
     telegram_channel_id: str = ""
     telegram_discussion_group: str = ""
@@ -172,6 +174,18 @@ class Settings(BaseSettings):
     @property
     def project_storage_channel_id(self) -> str:
         return self.telegram_project_storage_channel_id.strip()
+
+    @property
+    def telegram_mtproto_api_id(self) -> int | None:
+        try:
+            value = int(self.telegram_api_id.strip())
+        except (TypeError, ValueError):
+            return None
+        return value if value > 0 else None
+
+    @property
+    def telegram_mtproto_configured(self) -> bool:
+        return bool(self.telegram_mtproto_api_id and self.telegram_api_hash.get_secret_value().strip())
 
     def provider_key(self, provider: str) -> str | None:
         values = {

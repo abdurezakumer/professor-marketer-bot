@@ -111,6 +111,36 @@ class ContentRepository:
         })
         return result_one(result)
 
+    async def schedule_telegram(self, post_id: UUID, scheduled_at: datetime, admin_id: int) -> dict[str, Any] | None:
+        if not self.config.telegram_channel_id.strip():
+            raise ValueError("TELEGRAM_CHANNEL_ID is not configured in the bot environment.")
+        result = await self.db.rpc("schedule_telegram_content_post", {
+            "p_content_post_id": str(post_id),
+            "p_scheduled_at": scheduled_at.isoformat(),
+            "p_admin": admin_id,
+            "p_destination_chat_id": self.config.telegram_channel_id,
+        })
+        return result_one(result)
+
+    async def mark_telegram_scheduled(self, post_id: UUID, message_ids: list[int], admin_id: int) -> dict[str, Any] | None:
+        return result_one(await self.db.rpc("mark_telegram_scheduled_content", {
+            "p_content_post_id": str(post_id), "p_message_ids": message_ids, "p_admin": admin_id,
+        }))
+
+    async def resolve_telegram_schedule(self, post_id: UUID, outcome: str, admin_id: int) -> dict[str, Any] | None:
+        return result_one(await self.db.rpc("resolve_telegram_native_schedule", {
+            "p_content_post_id": str(post_id), "p_outcome": outcome, "p_admin": admin_id,
+        }))
+
+    async def scheduled_job(self, post_id: UUID) -> dict[str, Any] | None:
+        result = await self.db.execute(
+            self.db.client.table("scheduled_jobs")
+            .select("id,scheduler_backend,telegram_scheduled_message_ids,destination_chat_id,scheduled_at,status")
+            .eq("related_record_id", str(post_id)).in_("status", ["PENDING", "RETRY_WAIT", "PROCESSING"])
+            .order("created_at", desc=True).limit(1)
+        )
+        return result_one(result)
+
     async def cancel_schedule(self, post_id: UUID, admin_id: int) -> dict[str, Any] | None:
         return result_one(await self.db.rpc("cancel_scheduled_content", {
             "p_content_post_id": str(post_id), "p_admin": admin_id,

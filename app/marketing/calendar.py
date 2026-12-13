@@ -7,11 +7,12 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.ai.prompts_calendar import CALENDAR_SYSTEM_PROMPT
 from app.ai.registry import ProviderRegistry
 from app.ai.schemas import ProviderFailure
+from app.ai.structured_output import generate_validated_structured
 from app.config import Settings
 from app.database.repositories import ContentRepository, SettingsRepository
 from app.database.client import SupabaseDatabase
@@ -74,7 +75,8 @@ class CalendarPlanner:
         }
         provider = self.registry.create(active["active_provider"])
         try:
-            response = await provider.generate_structured(
+            response, proposal = await generate_validated_structured(
+                provider,
                 model_id=active["active_model_id"], system_prompt=CALENDAR_SYSTEM_PROMPT,
                 user_prompt=json.dumps(context, ensure_ascii=False, default=str),
                 max_output_tokens=min(self.config.ai_max_output_tokens, 1800),
@@ -84,11 +86,9 @@ class CalendarPlanner:
         except ProviderFailure as exc:
             await self._log_usage(active, spec, exc.response, exc.error_code)
             raise
-        try:
-            proposal = CalendarProposal.model_validate_json(response.text)
-        except (ValueError, ValidationError) as exc:
-            await self._log_usage(active, spec, response, "malformed_output")
-            raise ValueError("The selected model returned an invalid content calendar. Try again.") from exc
+        except ValueError as exc:
+            await self._log_usage(active, spec, None, "malformed_output")
+            raise ValueError("The selected model returned an invalid content calendar after one repair attempt. Try again.") from exc
         await self._log_usage(active, spec, response, None)
         allowed_categories = strategy.get("content_categories") or []
         for slot in proposal.slots:
