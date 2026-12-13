@@ -5,9 +5,10 @@ import asyncio
 import json
 import sys
 
-from telegram import Bot, BotCommand, Update
+from telegram import Bot, Update
 
 from app.config import get_settings
+from app.telegram.commands import configure_bot_commands
 
 
 async def _run(action: str) -> int:
@@ -28,19 +29,9 @@ async def _run(action: str) -> int:
                 max_connections=1,
                 drop_pending_updates=False,
             )
-            await bot.set_my_commands([
-                BotCommand("start", "Open the channel bot"),
-                BotCommand("help", "Show available commands"),
-                BotCommand("referrals", "Open student referral rewards"),
-                BotCommand("admin", "Open admin dashboard and Mini App"),
-                BotCommand("referraladmin", "Open referral campaign management"),
-                BotCommand("crm", "Open the private CRM administrator menu"),
-                BotCommand("preferences", "Manage optional messages"),
-                BotCommand("health", "Admin system health check"),
-                BotCommand("projects", "Open your academic projects"),
-                BotCommand("staffprojects", "Open projects assigned to you"),
-                BotCommand("staffoffers", "Review and accept project offers"),
-            ])
+            await configure_bot_commands(bot, settings.admin_ids)
+        elif action == "commands":
+            await configure_bot_commands(bot, settings.admin_ids)
         elif action == "delete":
             await bot.delete_webhook(drop_pending_updates=False)
 
@@ -60,7 +51,7 @@ async def _run(action: str) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Manage this bot's Telegram webhook.")
-    parser.add_argument("action", choices=("set", "info", "delete"))
+    parser.add_argument("action", choices=("set", "commands", "info", "delete"))
     args = parser.parse_args()
     try:
         exit_code = asyncio.run(_run(args.action))

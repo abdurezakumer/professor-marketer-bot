@@ -46,6 +46,14 @@ CATEGORIES = {
     "seasonal_academic": "Seasonal academic content",
     "weekly_recap": "Weekly recap",
 }
+_HELP_DASHBOARD_TEXT = (
+    "<b>🎓 Student Help Center</b>\n"
+    "<i>Your study workspace and support, all in one place.</i>\n\n"
+    "📚 <b>Projects</b>\nStart a project, share your instructions and files, and follow its progress.\n\n"
+    "💼 <b>Wallet &amp; referrals</b>\nManage system coins, top-ups, your referral link, and rewards.\n\n"
+    "📁 <b>Your files</b>\nOpen your projects and review the materials you sent.\n\n"
+    "💬 <b>Need help?</b>\nSend a private question to the support team using the button below."
+)
 
 
 def _services(context: ContextTypes.DEFAULT_TYPE) -> dict[str, Any]:
@@ -75,6 +83,14 @@ async def _present(update: Update, text: str, keyboard: InlineKeyboardMarkup | N
 
 def _button(text: str, data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, callback_data=data)
+
+
+def _help_dashboard_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [_button("💼 Wallet", "wallet:home"), _button("✍️ Start Writing", "user:write")],
+        [_button("📁 My Projects", "user:files"), _button("👥 Referrals", "ref:home")],
+        [_button("🆘 Message Support", "user:support"), _button("🏠 Main Dashboard", "user:main")],
+    ])
 
 
 def _main_keyboard() -> InlineKeyboardMarkup:
@@ -329,11 +345,7 @@ async def user_dashboard_callback(update: Update, context: ContextTypes.DEFAULT_
         await show_user_projects(update, context)
     elif data == "user:help":
         context.user_data.pop("customer_dashboard_pending", None)
-        await _present(
-            update,
-            "<b>🆘 Help &amp; Support</b>\nChoose Message Support to send a question to the support team. For referral balances and campaign terms, open Referrals.",
-            InlineKeyboardMarkup([[_button("Message Support", "user:support"), _button("Referrals", "ref:home")], [_button("Main Dashboard", "user:main")]]),
-        )
+        await _present(update, _HELP_DASHBOARD_TEXT, _help_dashboard_keyboard())
     elif data in {"user:support", "user:cancel"}:
         if data == "user:cancel":
             context.user_data.pop("customer_dashboard_pending", None)
@@ -637,7 +649,7 @@ async def channel_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_message:
-        await update.effective_message.reply_text(translate("Use /start to open the bot, /projects to view your academic projects, /preferences to manage optional follow-up messages, or /referrals to view your automatic referral link and rewards. Registered staff can use /staffoffers and /staffprojects. Administrators can open content management with /admin, referral management with /referraladmin, and customer records with /crm.", update.effective_user.id if update.effective_user else None))
+        await _present(update, _HELP_DASHBOARD_TEXT, _help_dashboard_keyboard())
 
 
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1251,6 +1263,7 @@ async def _show_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         f"Active provider: {escape(active['active_provider'])} / <code>{escape(active['active_model_id'])}</code> ({configured})",
         f"Scheduler: {scheduler} · last poll {escape(last_poll)}",
         f"Vercel scheduled trigger: {'configured' if services['config'].cron_secret.get_secret_value() else 'missing CRON_SECRET'}",
+        f"cron-job.org API key: {'configured' if config.cron_job_org_api_key.get_secret_value() else 'missing CRON_JOB_ORG_API_KEY'}",
         f"Telegram native scheduling: {'configured' if config.telegram_mtproto_configured else 'needs TELEGRAM_API_ID and TELEGRAM_API_HASH'}",
         f"Channel: {channel}",
         f"Last successful publication: {escape(str(last_published or 'none recorded'))}",
@@ -1262,8 +1275,29 @@ async def _show_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     lines.append(f"Referral lifecycle: {'Running' if referral_worker else 'Migration not detected'}")
     if referral_worker and referral_worker.last_error:
         lines.append(f"Recent referral worker error: {escape(referral_worker.last_error)}")
-    rows = [[_button("Test Channel Connection", "mkt:test_channel")], [_button("Review uncertain publications", "mkt:reconciliation:0")], [_button("Review failed publications", "mkt:failed:0")], _back()]
+    rows = [[_button("Connect cron-job.org scheduler", "mkt:cronjob")], [_button("Test Channel Connection", "mkt:test_channel")], [_button("Review uncertain publications", "mkt:reconciliation:0")], [_button("Review failed publications", "mkt:failed:0")], _back()]
     await _present(update, "\n".join(lines), InlineKeyboardMarkup(rows))
+
+
+async def _configure_cron_job_org(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _present(update, "⏳ Connecting cron-job.org to the protected worker endpoint…", InlineKeyboardMarkup([_back()]), parse_mode=None)
+    try:
+        from app.publishing.cron_job_org import ensure_cron_job
+
+        result = await ensure_cron_job(_services(context)["config"])
+        verb = "Created" if result["action"] == "created" else "Updated"
+        text = (
+            f"✅ <b>External scheduler connected</b>\n\n"
+            f"{verb} job <code>{result['job_id']}</code>\n"
+            f"Schedule: every minute (UTC)\n"
+            f"Target: <code>{escape(result['url'])}</code>\n\n"
+            "The worker endpoint is protected with its bearer secret."
+        )
+    except Exception as exc:
+        logger.warning("cron-job.org setup failed", extra={"error_type": type(exc).__name__})
+        message = str(exc) if isinstance(exc, (ValueError, RuntimeError)) else "Could not configure cron-job.org. Check System Status and try again."
+        text = f"<b>Scheduler setup needs attention</b>\n{escape(message)}"
+    await _present(update, text, InlineKeyboardMarkup([[_button("System Status", "mkt:status")], _back()]))
 
 
 async def _test_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1690,6 +1724,8 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await _show_analytics(update, context, data.split(":", 2)[2])
         elif data == "mkt:status":
             await _show_status(update, context)
+        elif data == "mkt:cronjob":
+            await _configure_cron_job_org(update, context)
         elif data == "mkt:test_channel":
             await _test_channel(update, context)
         else:

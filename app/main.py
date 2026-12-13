@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from telegram import BotCommand, Update
+from telegram import Update
 from telegram.error import InvalidToken, TelegramError
 from telegram.ext import Application, ContextTypes
 from telegram.ext import AIORateLimiter
@@ -22,6 +22,7 @@ from app.publishing.worker import PublishingWorker
 from app.referrals import ReferralService
 from app.referrals.worker import ReferralLifecycleWorker
 from app.telegram.handlers import register_handlers
+from app.telegram.commands import configure_bot_commands
 from app.telegram.access import TelegramAccess
 from app.wallet import SystemCoinWalletService
 from app.webadmin import start_admin_server, stop_admin_server
@@ -61,18 +62,7 @@ async def post_init(application: Application) -> None:
     services["referrals"].notification_sender = send_referral_notification
     # A small database read makes bad Supabase configuration visible before polling begins.
     await services["settings"].active_provider()
-    await application.bot.set_my_commands([
-        BotCommand("start", "Open the channel bot"),
-        BotCommand("help", "Show available commands"),
-        BotCommand("referrals", "Open student referral rewards"),
-        BotCommand("admin", "Open admin dashboard and Mini App"),
-        BotCommand("referraladmin", "Open referral campaign management"),
-        BotCommand("crm", "Open the private CRM administrator menu"),
-        BotCommand("preferences", "Manage optional messages"),
-        BotCommand("health", "Admin system health check"),
-        BotCommand("projects", "Open your academic projects"),
-        BotCommand("staffprojects", "Open projects assigned to you"),
-    ])
+    await configure_bot_commands(application.bot, services["config"].admin_ids)
     worker = PublishingWorker(services["config"], services["content"], application.bot)
     services["worker"] = worker
     services["worker_task"] = application.create_task(worker.run(), name="persistent-publishing-worker")

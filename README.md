@@ -33,6 +33,8 @@ The migration is safe to apply before adding the Vault values; it will not trigg
 
 If you use Vercel Cron, `/api/cron/run` requires `CRON_SECRET` and its matching Supabase Vault secret. Channel scheduling also supports Telegram's server-side scheduled-message queue and does not need Cron. For that path, set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from [my.telegram.org](https://my.telegram.org) in Vercel; the bot token and channel admin permissions are still required. The Telegram app credentials are separate from `TELEGRAM_BOT_TOKEN`. Apply migration 020 before enabling native scheduling. The bot's **Schedule** button opens an inline calendar followed by time buttons; scheduling uses the marketing strategy timezone. If both native Telegram credentials and the worker trigger are configured, channel posts use Telegram's native queue. Telegram's API lets bots enqueue a scheduled message but restricts schedule-history and deletion methods to user accounts, so a queued post cannot be cancelled through the bot. After its scheduled time, an admin checks the channel and confirms delivery in the bot or Mini App; this updates the database record.
 
+To use cron-job.org instead of Vercel or Supabase Cron, set `CRON_JOB_ORG_API_KEY` in Vercel. Keep `CRON_SECRET` set too; the app configures a protected GET request to `/api/cron/run` with an `Authorization: Bearer ...` header and a one-minute schedule. In the admin Mini App, open **System Status → Connect cron-job.org**. This creates the job once, or updates the matching job on later setup clicks. The API key stays in Vercel. The same setup is available from the bot's administrator System Status menu. Once cron-job.org confirms it is running, disable only Supabase's `vercel-scheduled-runtime` job if you previously enabled migration 011; keep other Supabase jobs, such as project-draft expiry, enabled.
+
 ## Vercel deployment
 
 Connect the repository to the Vercel project or deploy it with the Vercel CLI. Set these Production environment variables in Vercel:
@@ -52,6 +54,7 @@ REFERRAL_PAYOUT_ENCRYPTION_KEY=...
 TELEGRAM_WEBHOOK_URL=https://your-project.vercel.app/api/telegram/webhook
 TELEGRAM_WEBHOOK_SECRET=...
 CRON_SECRET=...
+CRON_JOB_ORG_API_KEY=...
 TELEGRAM_WEBAPP_URL=https://your-project.vercel.app/admin
 DEMO_MODE=false
 ENABLE_LOCAL_ADMIN_SERVER=false
@@ -99,4 +102,4 @@ Set `TELEGRAM_PROJECT_STORAGE_CHANNEL_ID` to a private Telegram channel that onl
 
 Apply SQL migrations manually; the application never runs migrations on startup. Migration 011 uses Supabase Vault values named `vercel_app_url` and `vercel_cron_secret`. Do not store secrets in source control, migration files, or public database settings.
 
-The bot can generate marketing drafts, but Telegram channel posting is only done after explicit approval. CRM messages respect stored preferences, claim leases, and retry/reconciliation rules. To use Gemini for post drafting, revisions, Amharic versions, content calendars, and CRM recommendations, set `GEMINI_API_KEY` in Vercel and select Gemini in Admin → AI Provider Settings. These features share the active provider/model selection and validate structured output with one repair attempt. Keep model identifiers current in the Supabase catalog; a configured key does not guarantee access to every model.
+The bot can generate marketing drafts, but Telegram channel posting is only done after explicit approval. CRM messages respect stored preferences, claim leases, and retry/reconciliation rules. The default slash menu and `/help` are student-facing; admin-only command shortcuts are scoped to administrator chats. To use Gemini for post drafting, revisions, Amharic versions, content calendars, and CRM recommendations, set `GEMINI_API_KEY` in Vercel and select Gemini in Admin → AI Provider Settings. These features share the active provider/model selection and validate structured output with one repair attempt. Keep model identifiers current in the Supabase catalog; a configured key does not guarantee access to every model.
