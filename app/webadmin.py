@@ -10,7 +10,7 @@ import secrets
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlsplit
@@ -116,7 +116,7 @@ function campaignForm(existing){title(existing?'Edit campaign draft':'Create ref
 async function referralList(action,label,stateKey=action.replaceAll('.','_')){title(label);const r=await api(action,{page:pageState[stateKey]||0});pagedList(r,x=>{const c=node('article','item');c.append(jsonBox(x));return c},stateKey,()=>referralList(action,label,stateKey),20)}async function rewardList(){title('Reward approvals');const r=await api('referrals.rewards',{status:'PENDING_APPROVAL',page:pageState.rewardPage||0});pagedList(r,x=>{const c=node('article','item');c.append(node('div','item-title',`${x.reward_amount} ${x.currency} · ${nice(x.status)}`),node('p','muted',`Reward ${String(x.id).slice(0,8)} · risk ${nice(x.risk_status)} · ${x.created_at?.slice(0,16)||''}`));if(x.status==='PENDING_APPROVAL')c.append(btn('Approve reward',async()=>{const r=await run('referrals.reward_approve',{id:x.id},'Reward approved.');if(r)rewardList()},'good'));return c},'rewardPage',rewardList,20)}async function withdrawalList(){title('Withdrawal requests','Payout details are masked here. Review full payout details in the bot private admin flow.');const r=await api('referrals.withdrawals',{page:pageState.withdrawalPage||0});pagedList(r,x=>{const c=node('article','item');c.append(node('div','item-title',`${x.requested_amount} ${x.currency} · ${nice(x.status)}`),node('p','muted',`${x.payout_method} · ${x.payout_details_masked} · requester ${x.telegram_user_id||'unknown'} · ${x.created_at?.slice(0,16)||''}`));if(['RESERVED','UNDER_REVIEW','APPROVED'].includes(x.status)){const f=node('div','form-grid'),decision=field('Decision','decision','APPROVE','text',{options:x.status==='APPROVED'?[['PAID','Mark as paid']]:[['APPROVE','Approve'],['REJECT','Reject']]}),reason=field('Reason (required for rejection)','reason',''),ref=field('Payment reference (required for paid)','payment_reference','');f.append(decision,reason,ref);c.append(f,btn('Save decision',async()=>{const d=f.querySelector('[name=decision]').value;const data={id:x.id,decision:d,reason:f.querySelector('[name=reason]').value,payment_reference:f.querySelector('[name=payment_reference]').value};const r=await run('referrals.withdrawal_decide',data,'Withdrawal decision saved.');if(r)withdrawalList()},'primary'))}return c},'withdrawalPage',withdrawalList,20)}async function riskList(){title('Open risk reviews','Record a reason for each decision.');const r=await api('referrals.risks',{page:pageState.riskPage||0});pagedList(r,x=>{const c=node('article','item');c.append(node('div','item-title',`${nice(x.risk_type)} · ${nice(x.severity)}`),node('p','muted',`User ${x.referred_telegram_user_id||'—'} · ${x.details||''}`));const f=node('div','form-grid');f.append(field('Review reason','reason','','text',{required:true}));c.append(f,btn('Clear',async()=>{const reason=f.querySelector('input').value;const r=await run('referrals.risk_resolve',{id:x.id,outcome:'CLEAR',reason},'Risk marked clear.');if(r)riskList()},'good'),btn('Confirm violation',async()=>{const reason=f.querySelector('input').value;const r=await run('referrals.risk_resolve',{id:x.id,outcome:'CONFIRM_VIOLATION',reason},'Violation recorded.');if(r)riskList()},'danger'));return c},'riskPage',riskList,20)}
 const crmTabs=[['customers','Customers'],['orders','Orders'],['complaints','Complaints'],['followups','Follow-ups'],['feedback','Feedback'],['outcomes','Outcomes'],['analytics','Analytics'],['settings','Settings']];let crmTab='customers';async function crmPage(sub){if(sub)crmTab=sub;title('CRM & customer activity','Private customer, order, complaint and follow-up controls.');const nav=node('div','subnav');for(const [key,label] of crmTabs){const b=btn(label,()=>{crmTab=key;crmPage()},'small');if(crmTab===key)b.classList.add('active');nav.append(b)}view.append(nav);if(crmTab==='customers')return customerList();if(crmTab==='orders')return orderList();if(crmTab==='complaints')return complaintList();if(crmTab==='followups')return followupList();if(crmTab==='feedback')return referralList('crm.feedback','Customer feedback','feedbackPage');if(crmTab==='outcomes')return referralList('crm.outcomes','Academic outcomes','outcomePage');if(crmTab==='analytics'){const r=await api('crm.analytics');view.append(jsonBox(r),btn('Generate internal recommendations',async()=>{const a=await run('crm.recommendations',{},'Recommendations generated.');if(a){title('CRM recommendations','Internal hypotheses, not sent to customers.');view.append(jsonBox(a.recommendations))}}));return}if(crmTab==='settings')return crmSettings()}
 async function customerList(){const toolbar=node('div','toolbar'),q=field('Find by name, Telegram username, or exact user ID','query',pageState.customerQuery||'');const search=btn('Search',()=>{pageState.customerQuery=q.querySelector('input').value;pageState.customerPage=0;customerList()},'primary');const life=node('select');for(const [v,l] of [['','All customers'],['NEW_LEAD','New leads'],['ACTIVE_LEAD','Active leads'],['FIRST_ORDER','First order'],['ACTIVE_CUSTOMER','Active customers'],['COMPLETED_CUSTOMER','Completed customers'],['REPEAT_CUSTOMER','Repeat customers'],['INACTIVE_CUSTOMER','Inactive customers'],['DO_NOT_CONTACT','Do not contact']]){const o=node('option','',l);o.value=v;life.append(o)}life.value=pageState.customerLifecycle||'';life.addEventListener('change',()=>{pageState.customerLifecycle=life.value;pageState.customerPage=0;customerList()});toolbar.append(q,life,search,btn('Register order',()=>createOrder(),'small'));view.append(toolbar);const r=await api('crm.customers',{query:pageState.customerQuery||'',lifecycle:pageState.customerLifecycle||'',page:pageState.customerPage||0});const desc=view.querySelector('.page-head p');if(desc)desc.textContent=`${r.total||0} records found. Select a customer to view profile and history.`;pagedList(r,x=>{const c=node('article','item'),row=node('div','row wrap');row.append(node('div','item-title',x.display_name||'Customer'),node('span','pill',nice(x.lifecycle_status)));c.append(row,node('p','muted',`Telegram ${x.telegram_user_id} · @${x.telegram_username||'—'} · ${x.submitted_order_count||0} orders · ${nice(x.feedback_status)}`),btn('Open profile',()=>customerDetail(x.id),'small'));return c},'customerPage',customerList,20)}function navForCrm(){const n=node('div','subnav');for(const [key,label] of crmTabs){const b=btn(label,()=>{crmTab=key;crmPage()},'small');if(key===crmTab)b.classList.add('active');n.append(b)}return n}async function customerDetail(id){const x=await api('crm.customer',{id});title(x.display_name||'Customer profile',`Telegram ${x.telegram_user_id} · ${x.telegram_username?'@'+x.telegram_username:'no username'}`,[btn('Back to customers',()=>crmPage('customers'),'small')]);view.append(jsonBox(x));const a=node('div','actions');a.append(btn(x.lifecycle_status==='DO_NOT_CONTACT'?'Allow optional messages':'Exclude from optional messages',async()=>{const excluded=x.lifecycle_status!=='DO_NOT_CONTACT';const r=await run('crm.customer_exclude',{id,excluded},'Customer contact setting updated.');if(r)customerDetail(id)},x.lifecycle_status==='DO_NOT_CONTACT'?'good':'danger'),btn('Register order',()=>createOrder(x.telegram_user_id)));view.append(a)}async function createOrder(customerId=''){const [c,f]=formCard('Register customer order','Records service workflow only; does not record a payment.','Create order',async form=>{const r=await run('crm.order_create',{telegram_user_id:Number(val(form,'telegram_user_id')),service:val(form,'service'),description:val(form,'description')},'Order registered.');if(r)crmPage('orders')});f.prepend(...[['Customer Telegram user ID','telegram_user_id',customerId,'number',{required:true}],['Service category','service','','text',{required:true}],['Order description','description','','textarea',{required:true}]].map(x=>field(...x)));view.prepend(c)}async function orderList(){const r=await api('crm.orders',{page:pageState.orderPage||0});pagedList(r,x=>{const c=node('article','item'),row=node('div','row wrap');row.append(node('div','item-title',`${nice(x.service_category)} · ${nice(x.status)}`),node('span','tag',String(x.id).slice(0,8)));c.append(row,node('p','muted',`Customer ${x.customer_id} · ${x.submitted_at?.slice(0,16)||''}`));const transitions={SUBMITTED:['RECEIVED_BY_ADMIN','CANCELLED'],RECEIVED_BY_ADMIN:['IN_PROGRESS','WAITING_FOR_CUSTOMER','CANCELLED'],IN_PROGRESS:['WAITING_FOR_CUSTOMER','READY_FOR_DELIVERY','CANCELLED'],WAITING_FOR_CUSTOMER:['IN_PROGRESS','READY_FOR_DELIVERY','CANCELLED'],READY_FOR_DELIVERY:['DELIVERED','IN_PROGRESS','CANCELLED']};const s=node('select');for(const v of transitions[x.status]||[x.status]){const o=node('option','',nice(v));o.value=v;s.append(o)}c.append(s,btn('Update status',async()=>{const r=await run('crm.order_status',{id:x.id,status:s.value},'Order updated.');if(r)orderList()},'small'));return c},'orderPage',orderList,20)}async function complaintList(){const toolbar=node('div','toolbar'),status=node('select');for(const [v,l] of [['OPEN','Open'],['UNDER_REVIEW','In review'],['RESOLVED','Resolved'],['CLOSED','Closed'],['','All complaints']]){const o=node('option','',l);o.value=v;status.append(o)}status.value=pageState.complaintStatus||'OPEN';status.addEventListener('change',()=>{pageState.complaintStatus=status.value;pageState.complaintPage=0;complaintList()});toolbar.append(status);view.append(toolbar);const r=await api('crm.complaints',{status:status.value,page:pageState.complaintPage||0});pagedList(r,x=>{const c=node('article','item');c.append(node('div','item-title',`Complaint · ${nice(x.status)} · ${x.created_at?.slice(0,16)||''}`),node('p','content-preview',x.description||''),node('p','muted',`Customer ${x.customer_id} · Order ${x.order_id||'—'}`));const f=field('Resolution note','notes','','textarea');c.append(f);for(const status of ['UNDER_REVIEW','RESOLVED'])c.append(btn(status==='UNDER_REVIEW'?'Mark in review':'Resolve',async()=>{const r=await run('crm.complaint_update',{id:x.id,status,notes:f.querySelector('textarea').value},'Complaint updated.');if(r)complaintList()},status==='RESOLVED'?'good':'small'));return c},'complaintPage',complaintList,20)}async function followupList(){const c=node('div','toolbar'),s=node('select');for(const [v,l] of [['','All'],['SCHEDULED','Scheduled'],['SENT','Sent'],['FAILED','Failed'],['CANCELLED','Cancelled']]){const o=node('option','',l);o.value=v;s.append(o)}s.value=pageState.followupStatus||'SCHEDULED';s.addEventListener('change',()=>{pageState.followupStatus=s.value;pageState.followupPage=0;followupList()});c.append(s);view.append(c);const r=await api('crm.followups',{status:s.value,page:pageState.followupPage||0});pagedList(r,x=>{const card=node('article','item');card.append(node('div','item-title',`${nice(x.follow_up_type)} · ${nice(x.status)}`),node('p','muted',`Job ${String(x.id).slice(0,8)} · Customer ${x.customer_id} · ${x.scheduled_at?.slice(0,16)||''}`));if(x.status==='SCHEDULED')card.append(btn('Cancel follow-up',async()=>{const r=await run('crm.followup_cancel',{id:x.id},'Follow-up cancelled.');if(r)followupList()},'danger small'));return card},'followupPage',followupList,20)}async function crmSettings(){const x=await api('crm.settings'),controls=x.controls||{};const card=node('article','card');card.append(node('h3','','Follow-up controls'),node('p','muted',`Timezone ${controls.timezone||'—'} · paused ${controls.paused?'yes':'no'}`),btn(controls.paused?'Resume follow-ups':'Pause all follow-ups',async()=>{const r=await run('crm.followups_pause',{paused:!controls.paused},'Follow-up control updated.');if(r)crmSettings()},controls.paused?'good':'danger'));view.append(card);itemList(x.settings,s=>{const c=node('article','item');c.append(node('div','item-title',nice(s.follow_up_type)),node('p','muted',`Enabled ${s.enabled?'yes':'no'} · delay ${s.delay_seconds} seconds`));const f=node('div','form-grid');f.append(field('Enabled','enabled',String(s.enabled),'text',{options:[['true','Yes'],['false','No']]}),field('Delay seconds','delay_seconds',s.delay_seconds,'number',{min:0,max:31536000}));c.append(f,btn('Save',async()=>{const r=await run('crm.followup_setting',{follow_up_type:s.follow_up_type,enabled:f.querySelector('[name=enabled]').value==='true',delay_seconds:Number(f.querySelector('[name=delay_seconds]').value)},'Follow-up setting saved.');if(r)crmSettings()},'small'));return c})}
-async function systemPage(){title('System status','Worker and publishing queue status.');const x=await api('status.get');view.append(jsonBox(x));if(!x.cron_secret_configured&&!x.telegram_native_scheduling_configured)view.append(node('div','empty','Set CRON_SECRET in Vercel. Then use Connect cron-job.org below or configure Telegram API credentials for native channel scheduling.'));const b=node('div','actions');b.append(btn('Connect cron-job.org',async()=>{const r=await run('scheduler.cron_job_org.configure',{},'External scheduler is ready.');if(r){toast(`${r.action==='created'?'Created':'Updated'} job ${r.job_id} · every minute`);systemPage()}},'primary'),btn('Test channel permissions',async()=>{const r=await run('status.channel_test',{},'Channel permissions verified.');if(r)toast(`Connected to ${r.channel_title||'channel'}.`)},'small'),btn('Review failed posts',()=>{tab='content';pageState.contentStatus='FAILED';navSetup();contentPage()}),btn('Review uncertain sends',()=>{tab='content';pageState.contentStatus='RECONCILIATION_REQUIRED';navSetup();contentPage()}));view.append(b)}
+async function systemPage(){title('System status','Worker and publishing queue status.');const x=await api('status.get');view.append(jsonBox(x));if(!x.cron_secret_configured&&!x.telegram_native_scheduling_configured)view.append(node('div','empty','Set CRON_SECRET in Vercel. Then use Connect cron-job.org below or configure Telegram API credentials for native channel scheduling.'));const b=node('div','actions');b.append(btn('Connect cron-job.org',async()=>{const r=await run('scheduler.cron_job_org.configure',{},'External scheduler is ready.');if(r){toast(`${r.action==='created'?'Created':'Updated'} job ${r.job_id} · every minute`);systemPage()}},'primary'),btn('Test channel permissions',async()=>{const r=await run('status.channel_test',{},'Channel permissions verified.');if(r)toast(`Connected to ${r.channel_title||'channel'}.`)},'small'),btn('Review failed posts',()=>{tab='content';pageState.contentStatus='FAILED';navSetup();contentPage()}),btn('Review uncertain sends',()=>{tab='content';pageState.contentStatus='RECONCILIATION_REQUIRED';navSetup();contentPage()}));view.append(b);const [card,form]=formCard('Coin top-up discount','Create one promo code and one AI-written Telegram promotion draft. The draft waits for normal content review.','Create discount & draft',async f=>{const r=await run('wallet.discount_create',{discount_percent:val(f,'discount_percent'),reason:val(f,'reason')},'Discount started and one promotion draft was generated.');if(r){toast(`Promo code ${r.session.promo_code} · draft ${String(r.promotion_post.id).slice(0,8)}`);pageState.coinDiscountPage=0;systemPage()}});addFields(form,[['Discount percent','discount_percent','','number',{required:true,min:0.01,max:99.99,step:'0.01'}],['Reason for the promotion','reason','','textarea',{required:true,rows:3}]]);view.append(card);const result=await api('wallet.discount_sessions',{page:pageState.coinDiscountPage||0});const desc=node('p','muted','Promo codes reduce the ETB amount due for a top-up. End an active session to stop new uses.');view.append(desc);pagedList(result,s=>{const c=node('article','item'),row=node('div','row wrap'),status=s.status==='ACTIVE'?'good':s.status==='FAILED'?'bad':'warn';row.append(node('div','item-title',`${s.discount_percent}% off · ${s.promo_code}`),node('span','pill '+status,nice(s.status)));c.append(row,node('p','muted',s.reason||''),node('p','muted',`Created ${s.created_at?.slice(0,16)||'—'} · promotion draft ${s.content_post_id?String(s.content_post_id).slice(0,8):'not generated'}`));const a=node('div','actions');if(s.status==='ACTIVE'){a.append(btn('Copy promo code',async()=>{try{await navigator.clipboard.writeText(s.promo_code);toast('Promo code copied.')}catch{toast(`Promo code: ${s.promo_code}`)}},'small'),btn('End discount session',async()=>{const r=await run('wallet.discount_end',{id:s.id},'Discount session ended.');if(r)systemPage()},'danger small'))}if(s.content_post_id)a.append(btn('Open promotion draft',()=>showPost(s.content_post_id),'small'));if(a.childNodes.length)c.append(a);return c},'coinDiscountPage',systemPage,20)}
 if(tg?.initData){tg.ready();tg.expand();tg.setHeaderColor?.('#0b1020');tg.setBackgroundColor?.('#0b1020')}navSetup();openTab('overview').catch(e=>showError(e.message));
 </script></body></html>"""
 
@@ -216,17 +216,21 @@ async def _dispatch_action(services: dict[str, object], admin_id: int, action: s
     settings_repo = services["settings"]
     referrals = services["referrals"]
     crm = services["crm"]
+    wallet = services["wallet"]
     config = services["config"]
     page = _page(params)
 
     if config.demo_mode and action in {
         "referrals.campaign_create", "referrals.campaign_update", "referrals.campaign_status",
         "referrals.campaign_promote", "referrals.reward_approve", "referrals.withdrawal_decide",
+        "wallet.discount_create",
     }:
-        raise ValueError("Referral rewards and payouts are disabled in this free personal demo.")
+        raise ValueError("Financial actions are disabled in this free personal demo.")
 
     if action == "overview":
         return await asyncio.to_thread(_load_dashboard, config)
+    if action == "wallet.discount_sessions":
+        return {"items": await wallet.list_discount_sessions(page, 20), "page": page}
     if action == "content.list":
         status = _text(params, "status")
         rows = await content.list_posts(status or None, page, 12)
@@ -393,6 +397,89 @@ async def _dispatch_action(services: dict[str, object], admin_id: int, action: s
         return {"metrics": metrics, "recommendations": report.model_dump(mode="json")}
 
     # Mutations. Each operation is separately named and only invokes existing repository rules.
+    if action == "wallet.discount_create":
+        try:
+            discount_percent = Decimal(_text(params, "discount_percent")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError("Enter a valid discount percentage.") from exc
+        if not discount_percent.is_finite() or discount_percent <= 0 or discount_percent >= 100:
+            raise ValueError("Discount must be greater than 0 and less than 100 percent.")
+        reason = _text(params, "reason")
+        if len(reason) < 3 or len(reason) > 500:
+            raise ValueError("Enter a reason between 3 and 500 characters.")
+        code = f"COIN-{secrets.token_hex(5).upper()}"
+        session = await wallet.begin_discount_session(code, discount_percent, reason, admin_id)
+        session_id = UUID(str(session["id"]))
+        draft_id: UUID | None = None
+        try:
+            prompt_reason = reason[:140]
+            topic = (
+                f"System coin top-ups: {discount_percent:.2f}% off with code {code}. "
+                f"Reason: {prompt_reason}. Valid until admin ends it; invent no dates or terms."
+            )
+            generated = await services["generator"].generate(GenerationRequest(
+                topic=topic,
+                category="coin_promotions",
+                objective="Promote a coin top-up discount",
+                language="English",
+                alternatives=1,
+            ), admin_id)
+            if not generated:
+                raise RuntimeError("The AI did not return a promotion draft.")
+            draft_id = UUID(str(generated[0]["id"]))
+            promo_post = await content.get_post(draft_id)
+            if not promo_post:
+                raise RuntimeError("The AI promotion draft could not be loaded for review.")
+            structured_promo = StructuredContent.model_validate(promo_post["structured_content"])
+            promo_text = " ".join((
+                structured_promo.title, structured_promo.topic, structured_promo.hook,
+                structured_promo.body, structured_promo.call_to_action or "",
+            )).upper()
+            percent_compact = f"{format(discount_percent.normalize(), 'f')}%"
+            percent_exact = f"{discount_percent:.2f}%"
+            if code not in promo_text or (percent_compact not in promo_text and percent_exact not in promo_text):
+                exact_terms = (
+                    f"🎟 Promo code: {code} · Save {discount_percent:.2f}% on system coin top-ups. "
+                    "The offer stays active until the administrator ends the discount session."
+                )
+                revised_promo = structured_promo.model_copy(update={
+                    "body": f"{structured_promo.body.rstrip()}\n\n{exact_terms}"
+                })
+                strategy = await settings_repo.active_strategy() or {}
+                quality_review = ContentReviewer().review(
+                    revised_promo, strategy, await content.recent_summaries(),
+                )
+                revised_json = revised_promo.model_dump(mode="json")
+                generated[0] = await content.save_revision(
+                    draft_id, revised_json, "\n\n---\n\n".join(format_content(revised_json)),
+                    "Append exact coin discount terms", promo_post.get("provider_key") or "gemini",
+                    promo_post.get("model_id") or "manual", admin_id, quality_review,
+                )
+            active = await wallet.activate_discount_session(session_id, draft_id)
+            try:
+                await settings_repo.audit(
+                    admin_id, "coin_discount_session_created", "coin_discount_session", str(session_id),
+                    metadata={"promo_code": code, "discount_percent": str(discount_percent), "content_post_id": str(draft_id)},
+                )
+            except Exception as audit_error:
+                logger.warning("Coin discount session audit event could not be saved (%s)", type(audit_error).__name__)
+            return {"session": active, "promotion_post": generated[0]}
+        except Exception as exc:
+            try:
+                await wallet.fail_discount_session(session_id, draft_id)
+            except Exception:
+                logger.exception("Could not close a failed coin discount generation session")
+            if isinstance(exc, ValueError):
+                raise
+            raise ValueError("The promotion could not be generated, so this promo code was not activated. Check AI settings and retry.") from exc
+    if action == "wallet.discount_end":
+        session_id = UUID(_text(params, "id"))
+        ended = await wallet.end_discount_session(session_id, admin_id)
+        try:
+            await settings_repo.audit(admin_id, "coin_discount_session_ended", "coin_discount_session", str(session_id))
+        except Exception as audit_error:
+            logger.warning("Coin discount session end audit event could not be saved (%s)", type(audit_error).__name__)
+        return ended
     if action == "content.generate":
         request = GenerationRequest.model_validate({
             "topic": params.get("topic") or None, "category": _text(params, "category", "educational_tips"),

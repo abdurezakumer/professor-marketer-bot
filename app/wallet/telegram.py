@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import hashlib
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from html import escape
 from typing import Any
 from uuid import UUID, uuid4
@@ -52,6 +52,20 @@ def _provider_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
+def _promo_choice_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [_button("🎟 Enter promo code", "wallet:promo:enter"), _button("Continue without code", "wallet:promo:skip")],
+        [_button("Cancel", "wallet:cancel")],
+    ])
+
+
+def _promo_retry_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [_button("Continue without code", "wallet:promo:skip")],
+        [_button("Cancel", "wallet:cancel")],
+    ])
+
+
 def _topup_package_keyboard() -> InlineKeyboardMarkup:
     packages = (50, 100, 200, 500, 1000, 3000)
     rows = [
@@ -86,7 +100,7 @@ async def show_user_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         logger.warning("System coin wallet is unavailable", extra={"error_type": type(exc).__name__})
         await _show(
             update,
-            "<b>💼 Wallet</b>\nThe system coin wallet is not available yet. The administrator may need to apply migrations 005, 006, 016, and 017.",
+            "<b>💼 Wallet</b>\nThe system coin wallet is not available yet. The administrator may need to apply the latest wallet migration, including 021.",
             InlineKeyboardMarkup([[_button("Main Dashboard", "user:main")]]),
         )
         return
@@ -101,6 +115,8 @@ async def show_user_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             status = str(request.get("status") or "PENDING").replace("_", " ").title()
             date = str(request.get("created_at") or "")[:10]
             lines.append(f"• {Decimal(str(request.get('amount') or 0)):.2f} coins · {escape(status)} · {escape(date)}")
+            if request.get("coin_discount_code"):
+                lines.append(f"  Promo {escape(str(request['coin_discount_code']))} · {Decimal(str(request.get('coin_discount_percent') or 0)):.2f}% off · paid {Decimal(str(request.get('payment_expected_amount_etb') or 0)):.2f} ETB")
             if request.get("payment_provider"):
                 provider_name = "CBE" if request["payment_provider"] == "cbe" else "Telebirr"
                 lines.append(f"  {provider_name} · {escape(str(request.get('payment_verification_status') or 'NOT_CHECKED').replace('_',' ').title())}")
@@ -136,6 +152,7 @@ async def wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         data in {"wallet:topup", "wallet:other"}
         or data.startswith("wallet:package:")
         or data.startswith("wallet:provider:")
+        or data.startswith("wallet:promo:")
     )
     if is_topup_action and _services(context)["config"].demo_mode:
         context.user_data.pop("wallet_pending", None)
@@ -175,9 +192,28 @@ async def wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await _show(update, "That coin package expired. Open Wallet and choose a package again.", _wallet_keyboard())
             return
         context.user_data["wallet_pending"] = {
-            "kind": "topup_provider", "amount": str(amount), "idempotency_key": str(uuid4()),
+            "kind": "topup_promo", "amount": str(amount), "idempotency_key": str(uuid4()),
         }
-        await _show(update, f"You selected <b>{amount:,} system coins</b>. Choose your payment provider:", _provider_keyboard())
+        prompt = f"{translate('Selected coin package:', user.id)} <b>{amount:,} {translate('system coins', user.id)}</b>. {translate('Have a promo code?', user.id)}"
+        await _show(update, prompt, _promo_choice_keyboard())
+    elif data == "wallet:promo:enter":
+        action = context.user_data.get("wallet_pending")
+        if not isinstance(action, dict) or action.get("kind") != "topup_promo":
+            await show_user_wallet(update, context)
+            return
+        action["kind"] = "topup_promo_code"
+        context.user_data["wallet_pending"] = action
+        await _show(update, "Send your promo code exactly as shown.", _promo_retry_keyboard())
+    elif data == "wallet:promo:skip":
+        action = context.user_data.get("wallet_pending")
+        if not isinstance(action, dict) or action.get("kind") not in {"topup_promo", "topup_promo_code"}:
+            await show_user_wallet(update, context)
+            return
+        action.pop("promo_code", None)
+        action.pop("discount_percent", None)
+        action["kind"] = "topup_provider"
+        context.user_data["wallet_pending"] = action
+        await _show(update, "Choose where you will pay:", _provider_keyboard())
     elif data.startswith("wallet:provider:"):
         provider = data.rsplit(":", 1)[1]
         if provider not in {"cbe", "telebirr"}:
@@ -192,10 +228,16 @@ async def wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         config = _services(context)["config"]
         provider_name = "CBE" if provider == "cbe" else "Telebirr"
         rate = config.system_coin_topup_rate
-        payment_amount = (Decimal(action["amount"]) * rate).quantize(Decimal("0.01")) if rate is not None else None
+        base_amount = (Decimal(action["amount"]) * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if rate is not None else None
+        discount_percent = Decimal(str(action.get("discount_percent") or 0))
+        payment_amount = (base_amount * (Decimal("100") - discount_percent) / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if base_amount is not None else None
         lines = [f"<b>{provider_name} payment receipt</b>"]
         if payment_amount is not None:
-            lines.append(f"Pay <b>{payment_amount:.2f} ETB</b> for {Decimal(action['amount']):.2f} coins.")
+            if discount_percent:
+                lines.append(f"Package: {base_amount:.2f} ETB · discount: {discount_percent:.2f}% · pay <b>{payment_amount:.2f} ETB</b> for {Decimal(action['amount']):.2f} coins.")
+                lines.append(f"Promo code: <code>{escape(str(action.get('promo_code') or ''))}</code>")
+            else:
+                lines.append(f"Pay <b>{payment_amount:.2f} ETB</b> for {Decimal(action['amount']):.2f} coins.")
         else:
             lines.append(f"Request: {Decimal(action['amount']):.2f} coins. The coin price is not configured yet, so an administrator will review the amount.")
         if config.system_coin_topup_payment_instructions.strip():
@@ -231,9 +273,35 @@ async def wallet_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             await reply_localized(message, "Amount must be greater than zero, at most 1,000,000,000 coins, and use no more than two decimal places.", user.id)
             return True
         context.user_data["wallet_pending"] = {
-            "kind": "topup_provider", "amount": str(amount), "idempotency_key": str(uuid4()),
+            "kind": "topup_promo", "amount": str(amount), "idempotency_key": str(uuid4()),
         }
-        await reply_localized(message, "Choose where you paid:", user.id, reply_markup=_provider_keyboard())
+        await reply_localized(message, "Have a promo code?", user.id, reply_markup=_promo_choice_keyboard())
+        return True
+
+    if action.get("kind") == "topup_promo_code":
+        if not value or len(value) > 40:
+            await reply_localized(message, "Send a valid promo code, or continue without one.", user.id, reply_markup=_promo_retry_keyboard())
+            return True
+        try:
+            promo = await _services(context)["wallet"].active_discount_code(value)
+        except Exception as exc:
+            logger.warning("Coin promo code could not be checked", extra={"error_type": type(exc).__name__})
+            await reply_localized(message, "Promo codes are temporarily unavailable. Please try again shortly.", user.id, reply_markup=_promo_retry_keyboard())
+            return True
+        if not promo:
+            await reply_localized(message, "That promo code is invalid or its discount session has ended. Try another code or continue without one.", user.id, reply_markup=_promo_retry_keyboard())
+            return True
+        action.update({
+            "kind": "topup_provider",
+            "promo_code": promo["promo_code"],
+            "discount_percent": str(promo["discount_percent"]),
+        })
+        context.user_data["wallet_pending"] = action
+        prompt = (
+            f"{translate('Promo applied:', user.id)} {Decimal(str(promo['discount_percent'])):.2f}% "
+            f"{translate('off. Choose where you will pay:', user.id)}"
+        )
+        await reply_localized(message, prompt, user.id, reply_markup=_provider_keyboard())
         return True
 
     if action.get("kind") == "topup_receipt":
@@ -273,7 +341,7 @@ async def wallet_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 return True
             copied = await context.bot.copy_message(
                 chat_id=channel_chat.id, from_chat_id=message.chat_id, message_id=message.message_id,
-                caption=f"SYSTEM COIN TOP-UP RECEIPT\nTELEGRAM USER: {user.id}\nPROVIDER: {provider.upper()}\nCOINS REQUESTED: {Decimal(action['amount']):.2f}",
+            caption=f"SYSTEM COIN TOP-UP RECEIPT\nTELEGRAM USER: {user.id}\nPROVIDER: {provider.upper()}\nCOINS REQUESTED: {Decimal(action['amount']):.2f}\nPROMO CODE: {action.get('promo_code') or 'none'}",
             )
         except TelegramError as exc:
             logger.info("Top-up receipt could not be stored in the private payment channel", extra={"error_type": type(exc).__name__})
@@ -288,7 +356,7 @@ async def wallet_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             request = await wallet.create_topup_request(
                 user.id, amount, provider, transaction_id, payment_details,
                 file_id, fingerprint, UUID(action["idempotency_key"]),
-                int(channel_chat.id), int(copied.message_id),
+                int(channel_chat.id), int(copied.message_id), action.get("promo_code"),
             )
         except Exception as exc:
             logger.warning("System coin top-up request failed", extra={"error_type": type(exc).__name__})
@@ -296,7 +364,12 @@ async def wallet_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 await context.bot.delete_message(chat_id=channel_chat.id, message_id=copied.message_id)
             except TelegramError:
                 pass
-            await reply_localized(message, "I couldn't save this receipt. Please try again from Wallet; your receipt has not been credited.", user.id)
+            failure = (
+                "I couldn't save this receipt. The discount session may have ended while you were preparing payment. Please check the promo code and start the top-up again."
+                if action.get("promo_code") else
+                "I couldn't save this receipt. Please try again from Wallet; your receipt has not been credited."
+            )
+            await reply_localized(message, failure, user.id)
             return True
         if request.get("duplicate"):
             try:
@@ -332,18 +405,24 @@ async def wallet_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             return True
         context.user_data.pop("wallet_pending", None)
         request_id = str(request["id"])
-        user_message = f"Receipt image received for {amount:.2f} coins. An admin will check the receiver, transfer amount, and payment date, then approve or reject it. No coins have been added yet."
+        expected_etb = Decimal(str(request.get("payment_expected_amount_etb") or 0))
+        promo_code = request.get("coin_discount_code")
+        discount_percent = Decimal(str(request.get("coin_discount_percent") or 0))
+        discount_note = f" Promo {promo_code} applied ({discount_percent:.2f}% off)." if promo_code else ""
+        user_message = f"Receipt image received for {amount:.2f} coins.{discount_note} Expected payment: {expected_etb:.2f} ETB. An admin will check the receiver, amount, and payment date, then approve or reject it. No coins have been added yet."
         await reply_localized(message, user_message, user.id, reply_markup=_wallet_keyboard())
 
         username = f"@{user.username}" if user.username else "not set"
         provider_name = "CBE" if provider == "cbe" else "Telebirr"
         rate = config.system_coin_topup_rate
-        expected_etb = (amount * rate).quantize(Decimal("0.01")) if rate is not None else Decimal("0")
+        base_etb = Decimal(str(request.get("payment_base_amount_etb") or (amount * rate if rate is not None else 0))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         notice = (
             f"System coin top-up · ADMIN REVIEW\nRequest: {request_id}\nCustomer: {user.full_name} ({username})\n"
             f"Telegram user ID: {user.id}\nRequested: {amount:.2f} coins\nProvider: {provider_name}\n"
-            f"Image key: {transaction_id}\nPackage minimum: {expected_etb:.2f} ETB\n"
-            "Check the image: recipient must be Abedurazak Umer Imam, amount must meet the package minimum, and payment date must be within 72 hours."
+            f"Image key: {transaction_id}\nPackage price: {base_etb:.2f} ETB\n"
+            + (f"Promo: {promo_code} ({discount_percent:.2f}% off)\n" if promo_code else "")
+            + f"Minimum payment due: {expected_etb:.2f} ETB\n"
+            "Check the image: recipient must be Abedurazak Umer Imam, amount must meet the discounted amount due, and payment date must be within 72 hours."
         )
         keyboard = InlineKeyboardMarkup([[_button("Review Top-Up", f"walletadmin:review:{request_id}")]])
         for admin_id in config.admin_ids:
@@ -418,8 +497,13 @@ async def wallet_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 f"Amount: <b>{amount:.2f} coins</b>\nStatus: {escape(status)}\nProvider: {escape(provider)}\n"
                 f"Image key: <code>{escape(transaction_id)}</code>\n"
             )
+            if request.get("coin_discount_code"):
+                base_etb = request.get("payment_base_amount_etb")
+                if base_etb is not None:
+                    text += f"Package price: <b>{Decimal(str(base_etb)):.2f} ETB</b>\n"
+                text += f"Promo: <code>{escape(str(request['coin_discount_code']))}</code> · {Decimal(str(request.get('coin_discount_percent') or 0)):.2f}% off\n"
             if expected_etb_amount is not None:
-                text += f"Package minimum: <b>{Decimal(str(expected_etb_amount)):.2f} ETB</b>\n"
+                text += f"Minimum payment due: <b>{Decimal(str(expected_etb_amount)):.2f} ETB</b>\n"
             else:
                 text += "Package price is not configured.\n"
             text += (
@@ -486,7 +570,7 @@ async def wallet_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await _show(update, escape(str(exc)), InlineKeyboardMarkup([[_button("Pending Top-Ups", "walletadmin:home")]]))
     except Exception as exc:
         logger.exception("Wallet administrator action failed", extra={"callback_prefix": data.split(":", 2)[:2]})
-        await _show(update, "The wallet action could not be completed. Confirm migrations 005, 006, 016, and 017 are applied, then try again.", InlineKeyboardMarkup([[_button("Pending Top-Ups", "walletadmin:home")]]))
+        await _show(update, "The wallet action could not be completed. Confirm migrations 005, 006, 016, 017, and 021 are applied, then try again.", InlineKeyboardMarkup([[_button("Pending Top-Ups", "walletadmin:home")]]))
 
 
 def register_wallet_handlers(application: Application) -> None:

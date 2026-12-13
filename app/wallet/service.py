@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import re
 from typing import Any
 from uuid import UUID
@@ -29,7 +29,7 @@ class SystemCoinWalletService:
     async def requests_for_user(self, telegram_user_id: int, limit: int = 5) -> list[dict[str, Any]]:
         return result_rows(await self.db.execute(
             self.db.client.table("system_coin_topup_requests")
-            .select("id,amount,status,review_note,created_at,decided_at,payment_provider,payment_verification_status,payment_amount_etb,payment_transaction_at,payment_payer_name")
+            .select("id,amount,status,review_note,created_at,decided_at,payment_provider,payment_verification_status,payment_amount_etb,payment_transaction_at,payment_payer_name,payment_expected_amount_etb,payment_base_amount_etb,coin_discount_percent,coin_discount_code")
             .eq("telegram_user_id", telegram_user_id)
             .order("created_at", desc=True).limit(max(1, min(limit, 20)))
         ))
@@ -54,6 +54,7 @@ class SystemCoinWalletService:
         idempotency_key: UUID,
         storage_channel_id: int,
         storage_message_id: int,
+        promo_code: str | None = None,
     ) -> dict[str, Any]:
         self._require_enabled()
         if not receipt_file_id or not receipt_fingerprint or not re.fullmatch(r"[a-f0-9]{64}", receipt_fingerprint):
@@ -61,7 +62,7 @@ class SystemCoinWalletService:
         rate = self.config.system_coin_topup_rate
         if rate is None:
             raise ValueError("The system coin ETB price is not configured.")
-        expected_amount = (coin_amount * rate).quantize(Decimal("0.01"))
+        expected_amount = (coin_amount * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         result = await self.db.rpc("submit_system_coin_topup_receipt", {
             "p_telegram_user_id": telegram_user_id,
             "p_amount": str(coin_amount),
@@ -71,9 +72,10 @@ class SystemCoinWalletService:
             "p_receipt_file_id": receipt_file_id,
             "p_receipt_fingerprint": receipt_fingerprint,
             "p_idempotency_key": str(idempotency_key),
-            "p_expected_amount_etb": str(expected_amount),
+            "p_base_expected_amount_etb": str(expected_amount),
             "p_storage_channel_id": storage_channel_id,
             "p_storage_message_id": storage_message_id,
+            "p_promo_code": (promo_code or "").strip().upper() or None,
         })
         data = getattr(result, "data", None)
         if isinstance(data, list) and data:
@@ -83,12 +85,75 @@ class SystemCoinWalletService:
         if not isinstance(data, dict):
             raise RuntimeError("The database did not return a top-up request result.")
         data.setdefault("amount", str(coin_amount))
+        data.setdefault("payment_base_amount_etb", str(expected_amount))
+        data.setdefault("payment_expected_amount_etb", str(expected_amount))
         return data
+
+    async def active_discount_code(self, promo_code: str) -> dict[str, Any] | None:
+        normalized = promo_code.strip().upper()
+        if not re.fullmatch(r"[A-Z0-9][A-Z0-9-]{5,30}", normalized):
+            return None
+        return result_one(await self.db.execute(
+            self.db.client.table("coin_discount_sessions")
+            .select("id,promo_code,discount_percent,reason,status")
+            .eq("promo_code", normalized).eq("status", "ACTIVE").limit(1)
+        ))
+
+    async def list_discount_sessions(self, page: int = 0, page_size: int = 20) -> list[dict[str, Any]]:
+        page = max(0, min(int(page), 10_000))
+        page_size = max(1, min(int(page_size), 50))
+        first = page * page_size
+        return result_rows(await self.db.execute(
+            self.db.client.table("coin_discount_sessions")
+            .select("id,promo_code,discount_percent,reason,status,content_post_id,created_by,created_at,activated_at,ended_at")
+            .order("created_at", desc=True).range(first, first + page_size - 1)
+        ))
+
+    async def begin_discount_session(
+        self, promo_code: str, discount_percent: Decimal, reason: str, admin_telegram_user_id: int,
+    ) -> dict[str, Any]:
+        try:
+            result = result_one(await self.db.rpc("begin_coin_discount_session", {
+                "p_promo_code": promo_code,
+                "p_discount_percent": str(discount_percent),
+                "p_reason": reason,
+                "p_admin_telegram_user_id": admin_telegram_user_id,
+            }))
+        except Exception as exc:
+            if "already active or being generated" in str(exc):
+                raise ValueError("End the current coin discount session before creating another one.") from exc
+            raise
+        if not result:
+            raise RuntimeError("The database did not create a discount session.")
+        return result
+
+    async def activate_discount_session(self, session_id: UUID, content_post_id: UUID) -> dict[str, Any]:
+        result = result_one(await self.db.rpc("activate_coin_discount_session", {
+            "p_session_id": str(session_id), "p_content_post_id": str(content_post_id),
+        }))
+        if not result:
+            raise RuntimeError("The database did not activate the discount session.")
+        return result
+
+    async def fail_discount_session(self, session_id: UUID, content_post_id: UUID | None = None) -> None:
+        await self.db.rpc("fail_coin_discount_session", {
+            "p_session_id": str(session_id),
+            "p_content_post_id": str(content_post_id) if content_post_id else None,
+        })
+
+    async def end_discount_session(self, session_id: UUID, admin_telegram_user_id: int) -> dict[str, Any]:
+        result = result_one(await self.db.rpc("end_coin_discount_session", {
+            "p_session_id": str(session_id),
+            "p_admin_telegram_user_id": admin_telegram_user_id,
+        }))
+        if not result:
+            raise RuntimeError("The database did not end the discount session.")
+        return result
 
     async def pending_requests(self, limit: int = 20) -> list[dict[str, Any]]:
         return result_rows(await self.db.execute(
             self.db.client.table("system_coin_topup_requests")
-            .select("id,telegram_user_id,amount,payment_details,status,created_at,payment_provider,payment_transaction_id,payment_receipt_file_id,payment_receipt_storage_channel_id,payment_receipt_storage_message_id,payment_verification_status,payment_verification_details,payment_amount_etb,payment_expected_amount_etb,payment_currency,payment_transaction_at,payment_payer_name,payment_receiver_name,payment_receiver_account")
+            .select("id,telegram_user_id,amount,payment_details,status,created_at,payment_provider,payment_transaction_id,payment_receipt_file_id,payment_receipt_storage_channel_id,payment_receipt_storage_message_id,payment_verification_status,payment_verification_details,payment_amount_etb,payment_expected_amount_etb,payment_base_amount_etb,coin_discount_percent,coin_discount_code,payment_currency,payment_transaction_at,payment_payer_name,payment_receiver_name,payment_receiver_account")
             .eq("status", "PENDING")
             .order("created_at", desc=False).limit(max(1, min(limit, 50)))
         ))
@@ -96,7 +161,7 @@ class SystemCoinWalletService:
     async def topup_request(self, request_id: UUID) -> dict[str, Any] | None:
         return result_one(await self.db.execute(
             self.db.client.table("system_coin_topup_requests")
-            .select("id,telegram_user_id,amount,payment_details,status,review_note,created_at,payment_provider,payment_transaction_id,payment_receipt_file_id,payment_receipt_storage_channel_id,payment_receipt_storage_message_id,payment_verification_status,payment_verification_details,payment_amount_etb,payment_expected_amount_etb,payment_currency,payment_transaction_at,payment_payer_name,payment_receiver_name,payment_receiver_account,payment_verification_method")
+            .select("id,telegram_user_id,amount,payment_details,status,review_note,created_at,payment_provider,payment_transaction_id,payment_receipt_file_id,payment_receipt_storage_channel_id,payment_receipt_storage_message_id,payment_verification_status,payment_verification_details,payment_amount_etb,payment_expected_amount_etb,payment_base_amount_etb,coin_discount_percent,coin_discount_code,payment_currency,payment_transaction_at,payment_payer_name,payment_receiver_name,payment_receiver_account,payment_verification_method")
             .eq("id", str(request_id)).limit(1)
         ))
 
