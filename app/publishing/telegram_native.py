@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from io import BytesIO
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
@@ -90,21 +91,44 @@ async def schedule_post(
     try:
         worker = PublishingWorker(config, content, bot)
         bot_username = await worker._verify_channel(destination)
-        messages = format_content(post["structured_content"])
+        content_data = post["structured_content"]
+        image_file_id = content_data.get("image_file_id")
+        messages = format_content(content_data, max_length=1024 if image_file_id else 4096)
         markup = _telethon_buttons(worker._call_to_action_keyboard(post, bot_username))
         client = await _native_client(config)
         try:
             peer = await client.get_input_entity(destination)
+            image_bytes = None
+            if image_file_id:
+                telegram_file = await bot.get_file(image_file_id)
+                image_buffer = BytesIO()
+                await telegram_file.download_to_memory(out=image_buffer)
+                image_bytes = image_buffer.getvalue()
+                if not image_bytes:
+                    raise ValueError("Telegram could not retrieve the generated post image.")
             for index, message in enumerate(messages):
                 send_attempted = True
-                scheduled_message = await client.send_message(
-                    peer,
-                    message,
-                    parse_mode="html",
-                    link_preview=False,
-                    buttons=markup if index == len(messages) - 1 else None,
-                    schedule=scheduled_at,
-                )
+                buttons = markup if index == len(messages) - 1 else None
+                if index == 0 and image_bytes:
+                    image_file = BytesIO(image_bytes)
+                    image_file.name = "post-image.png"
+                    scheduled_message = await client.send_file(
+                        peer,
+                        image_file,
+                        caption=message,
+                        parse_mode="html",
+                        buttons=buttons,
+                        schedule=scheduled_at,
+                    )
+                else:
+                    scheduled_message = await client.send_message(
+                        peer,
+                        message,
+                        parse_mode="html",
+                        link_preview=False,
+                        buttons=buttons,
+                        schedule=scheduled_at,
+                    )
                 native_ids.append(int(scheduled_message.id))
         finally:
             await client.disconnect()

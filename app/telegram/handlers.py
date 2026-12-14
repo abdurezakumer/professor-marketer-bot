@@ -850,7 +850,9 @@ async def _generate_posts(update: Update, context: ContextTypes.DEFAULT_TYPE, ca
         rows = []
         for index, post in enumerate(posts, 1):
             title = escape(post.get("title") or f"Draft {index}")
-            lines.append(f"{index}. {title} · revision {post.get('current_revision', 1)} · quality: {'review required' if (post.get('quality_review') or {}).get('blocked') else 'ready for review'}")
+            image_state = (post.get("structured_content") or {}).get("image_generation_status", "UNAVAILABLE")
+            image_label = "🖼 image ready" if image_state == "READY" else "🎨 image pending setup" if image_state == "UNAVAILABLE" else "⚠️ image unavailable"
+            lines.append(f"{index}. {title} · revision {post.get('current_revision', 1)} · {image_label} · quality: {'review required' if (post.get('quality_review') or {}).get('blocked') else 'ready for review'}")
             rows.append([_button(f"Open draft {index}", f"mkt:post:{post['id']}")])
         rows.append(_back())
         await _present(update, "\n".join(lines), InlineKeyboardMarkup(rows))
@@ -904,6 +906,7 @@ async def _show_post(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id
     if not post:
         await _present(update, "This post no longer exists. Refresh the list from /admin.", InlineKeyboardMarkup([_back()]))
         return
+    structured = None
     try:
         structured = StructuredContent.model_validate(post["structured_content"])
         previews = format_content(structured.model_dump(mode="json"), max_length=3000)
@@ -915,6 +918,8 @@ async def _show_post(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id
         f"Status: {escape(post.get('status', 'UNKNOWN'))} · revision {post.get('current_revision', 1)}",
         f"Category: {escape(post.get('category', ''))} · objective: {escape(post.get('objective', ''))}",
     ]
+    image_status = structured.image_generation_status if structured else "UNAVAILABLE"
+    lines.append("🖼 Image: ready" if image_status == "READY" else "🎨 Image: Gemini or private media storage needs setup" if image_status == "UNAVAILABLE" else "⚠️ Image generation failed; the text draft is still available")
     if post.get("status") == "SCHEDULED" and post.get("scheduled_at"):
         lines.append(f"Scheduled for: {escape(str(post['scheduled_at'])[:16].replace('T', ' '))}")
         try:
@@ -970,6 +975,17 @@ async def _show_post(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id
         rows.append([_button("Mark corrected and return to Approved", f"mkt:post_action:{post_id}:recover")])
     rows.append([_button("Revision history", f"mkt:history:{post_id}"), _button("Back to pipeline", "mkt:pipeline:0")])
     await _present(update, body, InlineKeyboardMarkup(rows))
+    image_file_id = (post.get("structured_content") or {}).get("image_file_id")
+    if image_file_id and update.effective_chat:
+        try:
+            await context.bot.send_photo(
+                chat_id=update.effective_chat.id,
+                photo=image_file_id,
+                caption="🖼 <b>Post image preview</b>",
+                parse_mode="HTML",
+            )
+        except Exception as exc:
+            logger.warning("Post image preview could not be sent", extra={"error_type": type(exc).__name__})
     for continuation in previews[1:]:
         if update.callback_query and update.callback_query.message:
             await update.callback_query.message.reply_text(continuation, parse_mode="HTML", disable_web_page_preview=True)
@@ -1512,6 +1528,7 @@ async def _collect_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 return
             content = StructuredContent.model_validate(post["structured_content"])
             revised = content.model_copy(update={"body": value})
+            revised = await services["generator"].prepare_media(revised)
             strategy = await services["settings"].active_strategy() or {}
             review = ContentReviewer().review(revised, strategy, await services["content"].recent_summaries())
             updated = await services["content"].save_revision(

@@ -7,6 +7,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
 
 class RequestStatus(StrEnum):
@@ -37,6 +38,12 @@ class StructuredContent(BaseModel):
     campaign_id: UUID | None = None
     requires_fact_check: bool = False
     quality_notes: list[str] = Field(default_factory=list, max_length=10)
+    # App-managed Telegram media metadata. Excluded from the AI response schema,
+    # but stored in the existing structured_content JSON document.
+    image_file_id: SkipJsonSchema[str | None] = None
+    image_storage_channel_id: SkipJsonSchema[int | None] = None
+    image_storage_message_id: SkipJsonSchema[int | None] = None
+    image_generation_status: SkipJsonSchema[Literal["READY", "FAILED", "UNAVAILABLE"]] = "UNAVAILABLE"
 
     @field_validator("hashtags")
     @classmethod

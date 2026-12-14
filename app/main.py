@@ -160,6 +160,7 @@ def build_application(*, webhook_mode: bool = False) -> Application:
 
         builder = builder.updater(None).persistence(SupabaseTelegramPersistence(db))
     application = builder.build()
+    services["generator"].set_telegram_bot(application.bot)
     application.bot_data["services"] = services
     register_handlers(application)
     return application

@@ -19,6 +19,7 @@ _CATEGORY_EMOJI = {
     "referral_campaigns": "🎉",
     "seasonal_academic": "🎓",
     "weekly_recap": "📌",
+    "coin_promotions": "🎟️",
 }
 _EMOJI_RE = re.compile(r"[\U0001F1E6-\U0001FAFF\u2600-\u27BF]")
 
@@ -67,17 +68,18 @@ def format_content(content: dict, max_length: int = TELEGRAM_MESSAGE_LIMIT) -> l
     category = str(content.get("category", ""))
     if title:
         blocks.append((_with_emoji(title, _CATEGORY_EMOJI.get(category, "✨")), "b"))
+        blocks.append(("━━━━━━━━━━━━━━", None))
     if hook and hook != title:
-        blocks.append((hook, "b"))
+        blocks.append((f"💡 {hook}", "i"))
     for paragraph in str(content.get("body", "")).splitlines():
         paragraph = paragraph.strip()
         if paragraph:
-            if paragraph.startswith(("- ", "* ")):
-                paragraph = "• " + paragraph[2:].strip()
+            if paragraph.startswith(("- ", "* ", "• ")):
+                paragraph = "▪️ " + paragraph[2:].strip()
             blocks.append((paragraph, None))
     cta = str(content.get("call_to_action") or "").strip()
     if cta:
-        blocks.append((_with_emoji(cta, "👉"), "i"))
+        blocks.append((_with_emoji(cta, "👉"), "b"))
     hashtags = content.get("hashtags") or []
     if hashtags:
         blocks.append((" ".join(str(tag) for tag in hashtags), None))

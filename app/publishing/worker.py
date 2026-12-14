@@ -116,7 +116,9 @@ class PublishingWorker:
 
         try:
             content = StructuredContent.model_validate(post["structured_content"])
-            messages = format_content(content.model_dump(mode="json"))
+            content_data = content.model_dump(mode="json")
+            image_file_id = content.image_file_id
+            messages = format_content(content_data, max_length=1024 if image_file_id else 4096)
         except Exception:
             await self._finish(publication_id, "FAILED", [], "invalid_content", "The stored content could not be formatted for Telegram. Revise and approve the post again.")
             await self._notify("A scheduled post failed validation before sending. Open the content in the pipeline and revise it.")
@@ -136,13 +138,23 @@ class PublishingWorker:
         message_ids: list[int] = []
         try:
             for index, message in enumerate(messages):
-                sent = await self.bot.send_message(
-                    chat_id=destination,
-                    text=message,
-                    parse_mode="HTML",
-                    disable_web_page_preview=True,
-                    reply_markup=self._call_to_action_keyboard(post, bot_username) if index == len(messages) - 1 else None,
-                )
+                markup = self._call_to_action_keyboard(post, bot_username) if index == len(messages) - 1 else None
+                if index == 0 and image_file_id:
+                    sent = await self.bot.send_photo(
+                        chat_id=destination,
+                        photo=image_file_id,
+                        caption=message,
+                        parse_mode="HTML",
+                        reply_markup=markup,
+                    )
+                else:
+                    sent = await self.bot.send_message(
+                        chat_id=destination,
+                        text=message,
+                        parse_mode="HTML",
+                        disable_web_page_preview=True,
+                        reply_markup=markup,
+                    )
                 message_ids.append(int(sent.message_id))
         except RetryAfter as exc:
             if message_ids:

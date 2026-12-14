@@ -444,6 +444,7 @@ async def _dispatch_action(services: dict[str, object], admin_id: int, action: s
             raise ValueError("Replacement post body must be between 20 and 12,000 characters.")
         structured = StructuredContent.model_validate(post["structured_content"])
         revised = structured.model_copy(update={"body": body})
+        revised = await services["generator"].prepare_media(revised)
         strategy = await settings_repo.active_strategy() or {}
         review = ContentReviewer().review(revised, strategy, await content.recent_summaries())
         updated = await content.save_revision(post_id, revised.model_dump(mode="json"),

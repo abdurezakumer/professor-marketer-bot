@@ -44,7 +44,10 @@ def build_generation_prompts(
         "alternative_number": alternative_index,
         "recent_post_summaries_for_avoiding_repetition": recent_summaries[-10:],
         "revision_feedback": request.revision_feedback,
-        "original_post_to_preserve": request.original_content.model_dump(mode="json") if request.original_content else None,
+        "original_post_to_preserve": request.original_content.model_dump(
+            mode="json",
+            exclude={"image_file_id", "image_storage_channel_id", "image_storage_message_id", "image_generation_status"},
+        ) if request.original_content else None,
         "authoritative_referral_campaign_terms": request.campaign_context,
         "telegram_formatting": "Return plain text fields. The application adds safe Telegram HTML formatting.",
     }

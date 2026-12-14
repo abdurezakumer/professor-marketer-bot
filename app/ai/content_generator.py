@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from decimal import Decimal
+from io import BytesIO
 from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError
 
 from app.ai.prompt_builder import build_generation_prompts, build_repair_prompt
+from app.ai.image_generator import generate_post_image
 from app.ai.registry import ProviderRegistry
 from app.ai.schemas import (
     ErrorClass,
@@ -56,6 +59,93 @@ class ContentGenerator:
         self.settings_repo = settings_repo
         self.registry = registry
         self.reviewer = reviewer or ContentReviewer()
+        self.bot = None
+
+    def set_telegram_bot(self, bot) -> None:
+        self.bot = bot
+
+    async def prepare_media(self, content: StructuredContent) -> StructuredContent:
+        """Generate and privately archive a post image; keep text usable if Gemini is unavailable."""
+        return (await self.prepare_media_batch([content]))[0]
+
+    async def prepare_media_batch(self, contents: list[StructuredContent]) -> list[StructuredContent]:
+        """Generate images together and initialize a lazily used Mini App bot as needed."""
+        api_key = self.config.gemini_api_key.get_secret_value().strip()
+        storage_channel = self.config.media_storage_channel_id
+        if not api_key or not self.bot or not storage_channel:
+            return [self._media_unavailable(content) for content in contents]
+        initialize_bot = not getattr(self.bot, "_initialized", False)
+        if initialize_bot:
+            try:
+                await self.bot.initialize()
+            except Exception as exc:
+                logger.warning("Telegram image archive could not be initialized", extra={"error_type": type(exc).__name__})
+                if getattr(self.bot, "_initialized", False):
+                    try:
+                        await self.bot.shutdown()
+                    except Exception:
+                        logger.warning("Telegram image archive cleanup failed")
+                return [self._media_failed(content) for content in contents]
+        try:
+            return await asyncio.gather(*(
+                self._prepare_media_one(content, api_key, storage_channel)
+                for content in contents
+            ))
+        finally:
+            if initialize_bot and getattr(self.bot, "_initialized", False):
+                try:
+                    await self.bot.shutdown()
+                except Exception as exc:
+                    logger.warning("Telegram image archive cleanup failed", extra={"error_type": type(exc).__name__})
+
+    @staticmethod
+    def _media_unavailable(content: StructuredContent) -> StructuredContent:
+        return content.model_copy(update={
+            "image_file_id": content.image_file_id,
+            "image_storage_channel_id": content.image_storage_channel_id,
+            "image_storage_message_id": content.image_storage_message_id,
+            "image_generation_status": "READY" if content.image_file_id else "UNAVAILABLE",
+        })
+
+    @staticmethod
+    def _media_failed(content: StructuredContent) -> StructuredContent:
+        return content.model_copy(update={
+            "image_file_id": content.image_file_id,
+            "image_storage_channel_id": content.image_storage_channel_id,
+            "image_storage_message_id": content.image_storage_message_id,
+            "image_generation_status": "READY" if content.image_file_id else "FAILED",
+        })
+
+    async def _prepare_media_one(
+        self, content: StructuredContent, api_key: str, storage_channel: str,
+    ) -> StructuredContent:
+        try:
+            image_bytes = await generate_post_image(
+                api_key,
+                self.config.gemini_image_model_id.strip() or "gemini-3.1-flash-image",
+                content.model_dump(mode="json"),
+                self.config.ai_request_timeout_seconds,
+            )
+            saved = await self.bot.send_photo(
+                chat_id=storage_channel,
+                photo=BytesIO(image_bytes),
+                filename="telegram-post-image.png",
+                caption="🖼 <b>Generated Telegram post image</b>",
+                parse_mode="HTML",
+            )
+            photo_sizes = getattr(saved, "photo", None) or []
+            if not photo_sizes:
+                raise RuntimeError("Telegram did not return an image file reference.")
+            return content.model_copy(update={
+                "image_file_id": photo_sizes[-1].file_id,
+                "image_storage_channel_id": int(saved.chat.id),
+                "image_storage_message_id": int(saved.message_id),
+                "image_generation_status": "READY",
+            })
+        except Exception as exc:
+            logger.warning("Post image generation or storage failed", extra={"error_type": type(exc).__name__})
+            # Preserve an older image when a text-only revision cannot get a new one.
+            return self._media_failed(content)
 
     async def generate(self, request: GenerationRequest, admin_id: int) -> list[dict[str, Any]]:
         if request.alternatives > min(self.config.max_alternatives_per_request, 5):
@@ -74,8 +164,7 @@ class ContentGenerator:
             raise RuntimeError("No active marketing strategy exists. Apply the database migration first.")
         provider = self.registry.create(provider_key)
         recent = await self.content.recent_summaries()
-        created: list[dict[str, Any]] = []
-
+        generated: list[tuple[StructuredContent, NormalizedAIResponse, dict[str, Any]]] = []
         for index in range(1, request.alternatives + 1):
             system_prompt, user_prompt = build_generation_prompts(request, strategy, recent, index)
             response = await self._generate_with_repair(
@@ -102,8 +191,20 @@ class ContentGenerator:
                 "topic": request.topic or structured.topic,
                 "target_audience": str(strategy.get("target_audience") or structured.target_audience),
                 "campaign_id": request.campaign_id,
+                "image_file_id": None,
+                "image_storage_channel_id": None,
+                "image_storage_message_id": None,
+                "image_generation_status": "UNAVAILABLE",
             })
-            review = self.reviewer.review(structured, strategy, recent)
+            generated.append((structured, response, spec))
+            recent.append(f"{structured.category}: {structured.topic} ({structured.title})")
+
+        content_with_media = await self.prepare_media_batch([item[0] for item in generated])
+
+        created: list[dict[str, Any]] = []
+        review_summaries = await self.content.recent_summaries()
+        for (_, response, response_spec), structured in zip(generated, content_with_media):
+            review = self.reviewer.review(structured, strategy, review_summaries)
             structured = structured.model_copy(update={
                 "quality_notes": list(dict.fromkeys(structured.quality_notes + review["quality_notes"]))[:10]
             })
@@ -114,9 +215,9 @@ class ContentGenerator:
                 structured_dict, rendered, review, provider_key, model_id, admin_id,
                 calendar_id=str(request.calendar_slot_id) if request.calendar_slot_id else None,
             )
-            await self._log_usage(response, spec, "content_generation", None, content_post_id=row["id"])
+            await self._log_usage(response, response_spec, "content_generation", None, content_post_id=row["id"])
             created.append(row)
-            recent.append(f"{structured.category}: {structured.topic} ({structured.title})")
+            review_summaries.append(f"{structured.category}: {structured.topic} ({structured.title})")
         return created
 
     async def revise(self, post: dict[str, Any], feedback: str, admin_id: int) -> dict[str, Any]:
@@ -169,7 +270,12 @@ class ContentGenerator:
         structured = structured.model_copy(update={
             "category": original.category, "objective": original.objective,
             "target_audience": original.target_audience, "campaign_id": original.campaign_id,
+            "image_file_id": original.image_file_id,
+            "image_storage_channel_id": original.image_storage_channel_id,
+            "image_storage_message_id": original.image_storage_message_id,
+            "image_generation_status": original.image_generation_status,
         })
+        structured = await self.prepare_media(structured)
         review = self.reviewer.review(structured, strategy, await self.content.recent_summaries())
         structured = structured.model_copy(update={
             "quality_notes": list(dict.fromkeys(structured.quality_notes + review["quality_notes"]))[:10]

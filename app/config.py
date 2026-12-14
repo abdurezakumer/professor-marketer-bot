@@ -26,11 +26,13 @@ class Settings(BaseSettings):
     telegram_discussion_group: str = ""
     telegram_required_channels: str = ""
     telegram_project_storage_channel_id: str = ""
+    telegram_media_storage_channel_id: str = ""
 
     supabase_url: str = ""
     supabase_service_role_key: SecretStr = SecretStr("")
 
     gemini_api_key: SecretStr = SecretStr("")
+    gemini_image_model_id: str = "gemini-3.1-flash-image"
     openai_api_key: SecretStr = SecretStr("")
     deepseek_api_key: SecretStr = SecretStr("")
     referral_payout_encryption_key: SecretStr = SecretStr("")
@@ -175,6 +177,11 @@ class Settings(BaseSettings):
     @property
     def project_storage_channel_id(self) -> str:
         return self.telegram_project_storage_channel_id.strip()
+
+    @property
+    def media_storage_channel_id(self) -> str:
+        """Private channel for generated post images; reuse project storage when omitted."""
+        return (self.telegram_media_storage_channel_id.strip() or self.project_storage_channel_id)
 
     @property
     def telegram_mtproto_api_id(self) -> int | None:
