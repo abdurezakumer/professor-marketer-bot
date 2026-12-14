@@ -851,7 +851,7 @@ async def _generate_posts(update: Update, context: ContextTypes.DEFAULT_TYPE, ca
         for index, post in enumerate(posts, 1):
             title = escape(post.get("title") or f"Draft {index}")
             image_state = (post.get("structured_content") or {}).get("image_generation_status", "UNAVAILABLE")
-            image_label = "🖼 image ready" if image_state == "READY" else "🎨 image pending setup" if image_state == "UNAVAILABLE" else "⚠️ image unavailable"
+            image_label = "🖼 image ready" if image_state == "READY" else "🎨 image disabled or setup needed" if image_state == "UNAVAILABLE" else "⚠️ image unavailable"
             lines.append(f"{index}. {title} · revision {post.get('current_revision', 1)} · {image_label} · quality: {'review required' if (post.get('quality_review') or {}).get('blocked') else 'ready for review'}")
             rows.append([_button(f"Open draft {index}", f"mkt:post:{post['id']}")])
         rows.append(_back())
@@ -919,7 +919,7 @@ async def _show_post(update: Update, context: ContextTypes.DEFAULT_TYPE, post_id
         f"Category: {escape(post.get('category', ''))} · objective: {escape(post.get('objective', ''))}",
     ]
     image_status = structured.image_generation_status if structured else "UNAVAILABLE"
-    lines.append("🖼 Image: ready" if image_status == "READY" else "🎨 Image: Gemini or private media storage needs setup" if image_status == "UNAVAILABLE" else "⚠️ Image generation failed; the text draft is still available")
+    lines.append("🖼 Image: ready" if image_status == "READY" else "🎨 Image: disabled or setup needed" if image_status == "UNAVAILABLE" else "⚠️ Image generation failed; the text draft is still available")
     if post.get("status") == "SCHEDULED" and post.get("scheduled_at"):
         lines.append(f"Scheduled for: {escape(str(post['scheduled_at'])[:16].replace('T', ' '))}")
         try:

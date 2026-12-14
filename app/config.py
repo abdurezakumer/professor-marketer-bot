@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     supabase_service_role_key: SecretStr = SecretStr("")
 
     gemini_api_key: SecretStr = SecretStr("")
+    gemini_image_generation_enabled: bool = False
     gemini_image_model_id: str = "gemini-3.1-flash-image"
     openai_api_key: SecretStr = SecretStr("")
     deepseek_api_key: SecretStr = SecretStr("")

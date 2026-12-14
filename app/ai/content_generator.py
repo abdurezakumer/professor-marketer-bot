@@ -72,7 +72,7 @@ class ContentGenerator:
         """Generate images together and initialize a lazily used Mini App bot as needed."""
         api_key = self.config.gemini_api_key.get_secret_value().strip()
         storage_channel = self.config.media_storage_channel_id
-        if not api_key or not self.bot or not storage_channel:
+        if not self.config.gemini_image_generation_enabled or not api_key or not self.bot or not storage_channel:
             return [self._media_unavailable(content) for content in contents]
         initialize_bot = not getattr(self.bot, "_initialized", False)
         if initialize_bot:
