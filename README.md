@@ -64,7 +64,7 @@ ENABLE_LOCAL_ADMIN_SERVER=false
 DEFAULT_TIMEZONE=Africa/Addis_Ababa
 ```
 
-Set `SYSTEM_COIN_TOPUP_ETB_PER_COIN` to the real wallet conversion rate; `1` means 1 ETB per system coin. Fixed project charges use this same rate. Add the Check.et API key from its business dashboard as `CHECK_ET_API_KEY` in Vercel and local `.env` to enable automatic top-up verification. CBE verification also needs `SYSTEM_COIN_TOPUP_RECEIVER_ACCOUNT`; Check.et will send any receipt it cannot conclusively verify to admin review.
+Set `SYSTEM_COIN_TOPUP_ETB_PER_COIN` to the real wallet conversion rate; `1` means 1 ETB per system coin. Fixed project charges use this same rate. Add the Check.et API key from its business dashboard as `CHECK_ET_API_KEY` in Vercel and local `.env` to enable automatic top-up verification. CBE verification also needs `SYSTEM_COIN_TOPUP_RECEIVER_ACCOUNT`. The required receiver name is fixed as `Abedurazak Umer Imam`; Check.et results that do not match it go to admin review.
 
 Use the exact Supabase project's URL and its service-role key. Keep service-role, Telegram, AI, webhook, and cron secrets in Vercel/Supabase secret storage only. Add the bot as an administrator of the private project storage channel so it can store uploads and retrieve them on request. Set optional membership variables as needed. The included `vercel.json` places the Python function in `lhr1` and allows up to 60 seconds for each request.
 

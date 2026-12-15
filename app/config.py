@@ -40,7 +40,6 @@ class Settings(BaseSettings):
     check_et_api_key: SecretStr = SecretStr("")
     system_coin_topup_etb_per_coin: str = ""
     system_coin_topup_receiver_account: str = ""
-    system_coin_topup_receiver_name: str = "Abedurazak Umer Imam"
     system_coin_topup_payment_instructions: str = ""
     system_coin_topup_max_receipt_age_hours: int = Field(default=72, ge=1, le=720)
 

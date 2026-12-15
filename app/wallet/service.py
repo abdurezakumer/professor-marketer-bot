@@ -13,6 +13,7 @@ from app.config import Settings
 from app.database.client import SupabaseDatabase, result_one, result_rows
 
 logger = logging.getLogger(__name__)
+REQUIRED_TOPUP_RECEIVER_NAME = "Abedurazak Umer Imam"
 
 class SystemCoinWalletService:
     """System coin balances and Check.et-verified top-ups with admin fallback."""
@@ -125,11 +126,13 @@ class SystemCoinWalletService:
         file_bytes: bytes | None = None,
         file_name: str | None = None,
         mime_type: str | None = None,
+        api_idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """Check a saved top-up receipt; anything not conclusively verified stays pending."""
         self._require_enabled()
         api_key = self.config.check_et_api_key.get_secret_value().strip()
         http_status = 0
+        request_key = (api_idempotency_key or str(request_id))[:255]
         response_data: dict[str, Any] = {"success": False, "code": "api_key_not_configured"}
         if api_key:
             payload: dict[str, str] = {
@@ -137,7 +140,7 @@ class SystemCoinWalletService:
                 "expected_amount": str(expected_amount),
                 "max_age_minutes": str(self.config.system_coin_topup_max_receipt_age_hours * 60),
                 "require_receiver_match": "true",
-                "client_request_id": str(request_id),
+                "client_request_id": request_key,
             }
             if provider == "cbe" and self.config.system_coin_topup_receiver_account.strip():
                 payload["account_number"] = self.config.system_coin_topup_receiver_account.strip()
@@ -145,6 +148,10 @@ class SystemCoinWalletService:
             files = None
             if file_bytes is not None and file_name and mime_type:
                 files = {"receipt_file": (file_name[:180], file_bytes, mime_type)}
+                # Check.et's multipart endpoint rejects this boolean field even
+                # though its JSON endpoint accepts it. Keep receiver enforcement
+                # in the database using the returned receiver check and name.
+                payload.pop("require_receiver_match", None)
                 if input_text:
                     payload["receipt_text"] = input_text[:50_000]
             elif input_text:
@@ -169,7 +176,7 @@ class SystemCoinWalletService:
                         if files:
                             response = await client.post(
                                 "https://api.check.et/api/v1/verify",
-                                headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": str(request_id)},
+                                headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": request_key},
                                 data=payload,
                                 files=files,
                             )
@@ -180,7 +187,7 @@ class SystemCoinWalletService:
                             json_payload["require_receiver_match"] = True
                             response = await client.post(
                                 "https://api.check.et/api/v1/verify",
-                                headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": str(request_id)},
+                                headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": request_key},
                                 json=json_payload,
                             )
                     http_status = response.status_code
@@ -195,8 +202,10 @@ class SystemCoinWalletService:
                 "p_request_id": str(request_id),
                 "p_http_status": http_status,
                 "p_response": response_data,
-                "p_expected_receiver_name": self.config.system_coin_topup_receiver_name.strip(),
-                "p_expected_receiver_account": self.config.system_coin_topup_receiver_account.strip() if provider == "cbe" else "",
+                "p_expected_receiver_name": REQUIRED_TOPUP_RECEIVER_NAME,
+                # Check.et masks CBE account digits in receipt responses. The
+                # receiver match check already considers the supplied account.
+                "p_expected_receiver_account": "",
                 "p_max_age_hours": self.config.system_coin_topup_max_receipt_age_hours,
             }))
             if not result:
