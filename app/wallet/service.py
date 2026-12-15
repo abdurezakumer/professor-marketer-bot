@@ -163,7 +163,7 @@ class SystemCoinWalletService:
             else:
                 response_data = {"success": False, "code": "receipt_input_missing"}
 
-            if files or payload.get("receipt_text") or payload.get("receipt_url"):
+            if files or payload.get("receipt_text") or payload.get("receipt_url") or payload.get("transaction_number"):
                 try:
                     async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=6.0)) as client:
                         if files:
