@@ -14,6 +14,7 @@ from telegram.ext import Application, CallbackQueryHandler, ContextTypes
 
 from app.i18n import reply_localized, translate, translate_markup
 from app.security import require_admin
+from app.wallet.service import REQUIRED_TOPUP_RECEIVER_NAME
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +282,16 @@ async def wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 lines.append(f"Pay <b>{payment_amount:.2f} ETB</b> for {Decimal(action['amount']):.2f} coins.")
         else:
             lines.append(f"Request: {Decimal(action['amount']):.2f} coins. The coin price is not configured yet, so an administrator will review the amount.")
+        receiving_account = (
+            config.system_coin_topup_receiver_account.strip()
+            if provider == "cbe"
+            else config.system_coin_topup_telebirr_receiver_account.strip()
+        )
+        account_label = "CBE account number" if provider == "cbe" else "Telebirr account / phone"
+        if receiving_account:
+            lines.append(f"👤 Receiver: <b>{escape(REQUIRED_TOPUP_RECEIVER_NAME)}</b>\n🏦 {account_label}: <code>{escape(receiving_account)}</code>")
+        else:
+            lines.append(f"⚠️ The {provider_name} receiving account is not configured. Please contact support before paying.")
         if config.system_coin_topup_payment_instructions.strip():
             lines.append(escape(config.system_coin_topup_payment_instructions.strip()[:700]))
         lines.append("Send a receipt photo or PDF, paste the payment SMS/reference, or send the bank receipt link. Check.et checks the amount, receiver, and 72-hour date window. If it cannot confirm the payment, your request goes to admin review.")

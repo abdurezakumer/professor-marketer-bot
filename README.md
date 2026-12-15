@@ -49,6 +49,8 @@ TELEGRAM_ADMIN_IDS=123456789
 TELEGRAM_CHANNEL_ID=@your_channel
 TELEGRAM_PROJECT_STORAGE_CHANNEL_ID=-1001234567890
 SYSTEM_COIN_TOPUP_ETB_PER_COIN=1
+SYSTEM_COIN_TOPUP_RECEIVER_ACCOUNT=your-cbe-receiving-account
+SYSTEM_COIN_TOPUP_TELEBIRR_RECEIVER_ACCOUNT=your-telebirr-number
 CHECK_ET_API_KEY=your-check-et-api-key
 SUPABASE_URL=https://your-project-ref.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=...
@@ -64,7 +66,7 @@ ENABLE_LOCAL_ADMIN_SERVER=false
 DEFAULT_TIMEZONE=Africa/Addis_Ababa
 ```
 
-Set `SYSTEM_COIN_TOPUP_ETB_PER_COIN` to the real wallet conversion rate; `1` means 1 ETB per system coin. Fixed project charges use this same rate. Add the Check.et API key from its business dashboard as `CHECK_ET_API_KEY` in Vercel and local `.env` to enable automatic top-up verification. CBE verification also needs `SYSTEM_COIN_TOPUP_RECEIVER_ACCOUNT`. The required receiver name is fixed as `Abedurazak Umer Imam`; Check.et results that do not match it go to admin review.
+Set `SYSTEM_COIN_TOPUP_ETB_PER_COIN` to the real wallet conversion rate; `1` means 1 ETB per system coin. Fixed project charges use this same rate. Add the Check.et API key from its business dashboard as `CHECK_ET_API_KEY` in Vercel and local `.env` to enable automatic top-up verification. Set `SYSTEM_COIN_TOPUP_RECEIVER_ACCOUNT` and `SYSTEM_COIN_TOPUP_TELEBIRR_RECEIVER_ACCOUNT` to the actual destinations; the bot shows the selected provider's account to the payer. The required receiver name is fixed as `Abedurazak Umer Imam`; Check.et results that do not match it go to admin review.
 
 Use the exact Supabase project's URL and its service-role key. Keep service-role, Telegram, AI, webhook, and cron secrets in Vercel/Supabase secret storage only. Add the bot as an administrator of the private project storage channel so it can store uploads and retrieve them on request. Set optional membership variables as needed. The included `vercel.json` places the Python function in `lhr1` and allows up to 60 seconds for each request.
 
