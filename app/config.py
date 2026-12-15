@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr = SecretStr("")
     deepseek_api_key: SecretStr = SecretStr("")
     referral_payout_encryption_key: SecretStr = SecretStr("")
+    check_et_api_key: SecretStr = SecretStr("")
     system_coin_topup_etb_per_coin: str = ""
     system_coin_topup_receiver_account: str = ""
     system_coin_topup_receiver_name: str = "Abedurazak Umer Imam"

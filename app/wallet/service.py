@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 from decimal import Decimal, ROUND_HALF_UP
+import logging
 import re
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
+
+import httpx
 
 from app.config import Settings
 from app.database.client import SupabaseDatabase, result_one, result_rows
 
+logger = logging.getLogger(__name__)
+
 class SystemCoinWalletService:
-    """System coin balances and manually reviewed image-receipt top-ups."""
+    """System coin balances and Check.et-verified top-ups with admin fallback."""
 
     def __init__(self, db: SupabaseDatabase, config: Settings) -> None:
         self.db = db
@@ -61,10 +67,21 @@ class SystemCoinWalletService:
         storage_channel_id: int,
         storage_message_id: int,
         promo_code: str | None = None,
+        input_type: str = "image",
+        input_text: str | None = None,
+        input_fingerprint: str | None = None,
     ) -> dict[str, Any]:
         self._require_enabled()
-        if not receipt_file_id or not receipt_fingerprint or not re.fullmatch(r"[a-f0-9]{64}", receipt_fingerprint):
-            raise ValueError("Upload a receipt image before submitting a top-up.")
+        if input_type not in {"image", "pdf", "text", "url"}:
+            raise ValueError("Unsupported payment receipt type.")
+        if input_type in {"image", "pdf"} and not receipt_file_id:
+            raise ValueError("The receipt file is missing.")
+        if input_type == "image" and (not receipt_fingerprint or not re.fullmatch(r"[a-f0-9]{64}", receipt_fingerprint)):
+            raise ValueError("The receipt image could not be fingerprinted.")
+        if not input_fingerprint or not re.fullmatch(r"[a-f0-9]{64}", input_fingerprint):
+            raise ValueError("The payment input could not be fingerprinted.")
+        if input_text is not None and len(input_text) > 50_000:
+            raise ValueError("Receipt text is too long.")
         rate = self.config.system_coin_topup_rate
         if rate is None:
             raise ValueError("The system coin ETB price is not configured.")
@@ -82,6 +99,9 @@ class SystemCoinWalletService:
             "p_storage_channel_id": storage_channel_id,
             "p_storage_message_id": storage_message_id,
             "p_promo_code": (promo_code or "").strip().upper() or None,
+            "p_input_type": input_type,
+            "p_input_text": input_text,
+            "p_input_fingerprint": input_fingerprint,
         })
         data = getattr(result, "data", None)
         if isinstance(data, list) and data:
@@ -94,6 +114,122 @@ class SystemCoinWalletService:
         data.setdefault("payment_base_amount_etb", str(expected_amount))
         data.setdefault("payment_expected_amount_etb", str(expected_amount))
         return data
+
+    async def verify_topup_with_check_et(
+        self,
+        request_id: UUID,
+        provider: str,
+        expected_amount: Decimal,
+        input_type: str,
+        input_text: str | None = None,
+        file_bytes: bytes | None = None,
+        file_name: str | None = None,
+        mime_type: str | None = None,
+    ) -> dict[str, Any]:
+        """Check a saved top-up receipt; anything not conclusively verified stays pending."""
+        self._require_enabled()
+        api_key = self.config.check_et_api_key.get_secret_value().strip()
+        http_status = 0
+        response_data: dict[str, Any] = {"success": False, "code": "api_key_not_configured"}
+        if api_key:
+            payload: dict[str, str] = {
+                "bank": provider,
+                "expected_amount": str(expected_amount),
+                "max_age_minutes": str(self.config.system_coin_topup_max_receipt_age_hours * 60),
+                "require_receiver_match": "true",
+                "client_request_id": str(request_id),
+            }
+            if provider == "cbe" and self.config.system_coin_topup_receiver_account.strip():
+                payload["account_number"] = self.config.system_coin_topup_receiver_account.strip()
+
+            files = None
+            if file_bytes is not None and file_name and mime_type:
+                files = {"receipt_file": (file_name[:180], file_bytes, mime_type)}
+                if input_text:
+                    payload["receipt_text"] = input_text[:50_000]
+            elif input_text:
+                receipt_url = self._check_et_receipt_url(input_text)
+                if receipt_url:
+                    payload["receipt_url"] = receipt_url
+                    supplemental = input_text.strip()
+                    if supplemental != receipt_url:
+                        payload["receipt_text"] = supplemental[:50_000]
+                else:
+                    reference = input_text.strip()
+                    if re.fullmatch(r"[A-Za-z0-9_-]{6,100}", reference):
+                        payload["transaction_number"] = reference
+                    else:
+                        payload["receipt_text"] = input_text[:50_000]
+            else:
+                response_data = {"success": False, "code": "receipt_input_missing"}
+
+            if files or payload.get("receipt_text") or payload.get("receipt_url"):
+                try:
+                    async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=6.0)) as client:
+                        if files:
+                            response = await client.post(
+                                "https://api.check.et/api/v1/verify",
+                                headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": str(request_id)},
+                                data=payload,
+                                files=files,
+                            )
+                        else:
+                            json_payload: dict[str, Any] = dict(payload)
+                            json_payload["expected_amount"] = float(expected_amount)
+                            json_payload["max_age_minutes"] = int(self.config.system_coin_topup_max_receipt_age_hours * 60)
+                            json_payload["require_receiver_match"] = True
+                            response = await client.post(
+                                "https://api.check.et/api/v1/verify",
+                                headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": str(request_id)},
+                                json=json_payload,
+                            )
+                    http_status = response.status_code
+                    parsed = response.json()
+                    response_data = parsed if isinstance(parsed, dict) else {"success": False, "code": "invalid_response"}
+                except (httpx.HTTPError, ValueError) as exc:
+                    logger.info("Check.et verification could not complete", extra={"error_type": type(exc).__name__})
+                    response_data = {"success": False, "code": "provider_unavailable", "retryable": True}
+                    http_status = 503
+        try:
+            result = result_one(await self.db.rpc("record_check_et_system_coin_topup_verification", {
+                "p_request_id": str(request_id),
+                "p_http_status": http_status,
+                "p_response": response_data,
+                "p_expected_receiver_name": self.config.system_coin_topup_receiver_name.strip(),
+                "p_expected_receiver_account": self.config.system_coin_topup_receiver_account.strip() if provider == "cbe" else "",
+                "p_max_age_hours": self.config.system_coin_topup_max_receipt_age_hours,
+            }))
+            if not result:
+                raise RuntimeError("Check.et result was not recorded.")
+            return result
+        except Exception as exc:
+            # A missing migration or database outage must not lose the already-saved
+            # request. The pending row remains available to the manual review queue.
+            logger.warning("Check.et result could not be recorded", extra={"error_type": type(exc).__name__})
+            return {
+                "id": str(request_id), "status": "PENDING", "verification_status": "MANUAL_REVIEW",
+                "verification_details": "The automatic result could not be saved; admin review is required.",
+            }
+
+    @staticmethod
+    def _check_et_receipt_url(value: str) -> str | None:
+        candidate = value.strip()
+        if not candidate.lower().startswith("https://"):
+            match = re.search(r"https://[^\s<>\"']+", candidate, flags=re.IGNORECASE)
+            candidate = match.group(0).rstrip(".,;:!?)]}") if match else ""
+        if len(candidate) > 2048:
+            return None
+        try:
+            parsed = urlsplit(candidate)
+            host = (parsed.hostname or "").lower().rstrip(".")
+        except ValueError:
+            return None
+        allowed = ("cbe.com.et", "ethiotelecom.et", "telebirr.com")
+        if parsed.scheme != "https" or not host or parsed.username or parsed.password:
+            return None
+        if not any(host == domain or host.endswith("." + domain) for domain in allowed):
+            return None
+        return candidate
 
     async def active_discount_code(self, promo_code: str) -> dict[str, Any] | None:
         normalized = promo_code.strip().upper()
@@ -162,7 +298,7 @@ class SystemCoinWalletService:
         first = page * page_size
         return result_rows(await self.db.execute(
             self.db.client.table("system_coin_topup_requests")
-            .select("id,telegram_user_id,amount,payment_details,status,created_at,payment_provider,payment_transaction_id,payment_receipt_file_id,payment_receipt_storage_channel_id,payment_receipt_storage_message_id,payment_verification_status,payment_verification_details,payment_amount_etb,payment_expected_amount_etb,payment_base_amount_etb,coin_discount_percent,coin_discount_code,payment_currency,payment_transaction_at,payment_payer_name,payment_receiver_name,payment_receiver_account")
+            .select("id,telegram_user_id,amount,payment_details,status,created_at,payment_provider,payment_transaction_id,payment_receipt_file_id,payment_receipt_storage_channel_id,payment_receipt_storage_message_id,payment_verification_status,payment_verification_details,payment_verification_method,payment_input_type,payment_check_et_verification_id,payment_amount_etb,payment_expected_amount_etb,payment_base_amount_etb,coin_discount_percent,coin_discount_code,payment_currency,payment_transaction_at,payment_payer_name,payment_receiver_name,payment_receiver_account")
             .eq("status", "PENDING")
             .order("created_at", desc=False).range(first, first + page_size)
         ))
@@ -170,7 +306,7 @@ class SystemCoinWalletService:
     async def topup_request(self, request_id: UUID) -> dict[str, Any] | None:
         return result_one(await self.db.execute(
             self.db.client.table("system_coin_topup_requests")
-            .select("id,telegram_user_id,amount,payment_details,status,review_note,created_at,payment_provider,payment_transaction_id,payment_receipt_file_id,payment_receipt_storage_channel_id,payment_receipt_storage_message_id,payment_verification_status,payment_verification_details,payment_amount_etb,payment_expected_amount_etb,payment_base_amount_etb,coin_discount_percent,coin_discount_code,payment_currency,payment_transaction_at,payment_payer_name,payment_receiver_name,payment_receiver_account,payment_verification_method")
+            .select("id,telegram_user_id,amount,payment_details,status,review_note,created_at,payment_provider,payment_transaction_id,payment_receipt_file_id,payment_receipt_storage_channel_id,payment_receipt_storage_message_id,payment_verification_status,payment_verification_details,payment_amount_etb,payment_expected_amount_etb,payment_base_amount_etb,coin_discount_percent,coin_discount_code,payment_currency,payment_transaction_at,payment_payer_name,payment_receiver_name,payment_receiver_account,payment_verification_method,payment_input_type,payment_input_text,payment_check_et_verification_id")
             .eq("id", str(request_id)).limit(1)
         ))
 
