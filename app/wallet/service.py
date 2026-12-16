@@ -133,7 +133,8 @@ class SystemCoinWalletService:
         self._require_enabled()
         api_key = self.config.check_et_api_key.get_secret_value().strip()
         http_status = 0
-        request_key = (api_idempotency_key or str(request_id))[:255]
+        base_request_key = (api_idempotency_key or str(request_id))[:220]
+        request_key = base_request_key
         response_data: dict[str, Any] = {"success": False, "code": "api_key_not_configured"}
         if api_key:
             payload: dict[str, str] = {
@@ -174,16 +175,19 @@ class SystemCoinWalletService:
             if files or payload.get("receipt_text") or payload.get("receipt_url") or payload.get("transaction_number"):
                 async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=4.0)) as client:
                     for attempt in range(3):
+                        attempt_payload = dict(payload)
+                        attempt_payload["client_request_id"] = request_key
+                        transport_error = False
                         try:
                             if files:
                                 response = await client.post(
                                     "https://api.check.et/api/v1/verify",
                                     headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": request_key},
-                                    data=payload,
+                                    data=attempt_payload,
                                     files=files,
                                 )
                             else:
-                                json_payload: dict[str, Any] = dict(payload)
+                                json_payload: dict[str, Any] = dict(attempt_payload)
                                 json_payload["expected_amount"] = float(expected_amount)
                                 json_payload["max_age_minutes"] = int(self.config.system_coin_topup_max_receipt_age_hours * 60)
                                 json_payload["require_receiver_match"] = True
@@ -196,6 +200,7 @@ class SystemCoinWalletService:
                             parsed = response.json()
                             response_data = parsed if isinstance(parsed, dict) else {"success": False, "code": "invalid_response"}
                         except (httpx.HTTPError, ValueError) as exc:
+                            transport_error = True
                             logger.info(
                                 "Check.et verification attempt failed",
                                 extra={"attempt": attempt + 1, "error_type": type(exc).__name__},
@@ -210,6 +215,10 @@ class SystemCoinWalletService:
                         )
                         if not retryable or attempt == 2:
                             break
+                        # A returned retryable response is a new attempt, so use a
+                        # fresh key. A transport exception keeps the same key above.
+                        if not transport_error and (http_status in {429, 502, 503} or response_data.get("retryable")):
+                            request_key = f"{base_request_key}-retry-{attempt + 1}"[:255]
                         retry_after = response_data.get("retry_after")
                         try:
                             delay = min(max(float(retry_after), 1.0), 5.0) if retry_after is not None else float(attempt + 1)
