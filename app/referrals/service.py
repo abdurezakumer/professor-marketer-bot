@@ -467,6 +467,12 @@ class ReferralService:
             "currency": reward.get("currency"),
         })
 
+    async def process_coin_topup_commission_jobs(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Process queued referral rewards without coupling them to wallet credit."""
+        return result_rows(await self.db.rpc("process_system_coin_topup_referral_commission_jobs", {
+            "p_limit": max(1, min(int(limit), 100)),
+        }))
+
     async def review_academic_project_payment_receipt(
         self, project_id: UUID, admin_id: int, decision: str, note: str | None = None,
     ) -> dict[str, Any]:

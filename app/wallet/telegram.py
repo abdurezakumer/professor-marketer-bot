@@ -27,6 +27,75 @@ def _button(label: str, data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(label, callback_data=data)
 
 
+async def _retry_unrecorded_check_et_result(
+    context: ContextTypes.DEFAULT_TYPE,
+    request: dict[str, Any],
+) -> bool:
+    """Replay Check.et with the same idempotency key if its DB write rolled back."""
+    if (
+        request.get("status") != "PENDING"
+        or request.get("payment_verification_status") != "NOT_CHECKED"
+        or request.get("payment_verification_method")
+    ):
+        return False
+
+    request_id = UUID(str(request["id"]))
+    input_type = str(request.get("payment_input_type") or "image").lower()
+    input_text = str(request.get("payment_input_text") or "") or None
+    file_bytes = None
+    file_name = None
+    mime_type = None
+    receipt_file_id = request.get("payment_receipt_file_id")
+    if receipt_file_id:
+        telegram_file = await context.bot.get_file(str(receipt_file_id))
+        file_bytes = bytes(await telegram_file.download_as_bytearray())
+        if input_type == "pdf":
+            file_name, mime_type = "receipt.pdf", "application/pdf"
+        else:
+            file_name, mime_type = "receipt.jpg", "image/jpeg"
+    if not file_bytes and not input_text:
+        return False
+
+    expected_amount = request.get("payment_expected_amount_etb")
+    if expected_amount is None:
+        rate = _services(context)["config"].system_coin_topup_rate
+        if rate is None:
+            return False
+        expected_amount = Decimal(str(request["amount"])) * rate
+
+    wallet = _services(context)["wallet"]
+    result = await wallet.verify_topup_with_check_et(
+        request_id,
+        str(request.get("payment_provider") or ""),
+        Decimal(str(expected_amount)),
+        input_type,
+        input_text=input_text,
+        file_bytes=file_bytes,
+        file_name=file_name,
+        mime_type=mime_type,
+    )
+    if result.get("status") != "APPROVED":
+        return True
+
+    try:
+        referrals = _services(context)["referrals"]
+        await referrals.process_coin_topup_commission_jobs()
+        await referrals.notify_coin_topup_commission(request_id)
+    except Exception as exc:
+        logger.info("Top-up referral commission processing was deferred", extra={"error_type": type(exc).__name__})
+    try:
+        await context.bot.send_message(
+            chat_id=int(request["telegram_user_id"]),
+            text=(
+                f"Your {Decimal(str(request['amount'])):.2f} system coins were added. "
+                f"New balance: {Decimal(str(result.get('balance') or 0)):.2f} coins."
+            ),
+        )
+    except TelegramError as exc:
+        logger.info("Customer could not be notified about recovered Check.et credit", extra={"error_type": type(exc).__name__})
+    return True
+
+
 async def _show(update: Update, text: str, keyboard: InlineKeyboardMarkup | None = None) -> None:
     user_id = update.effective_user.id if update.effective_user else None
     text = translate(text, user_id)
@@ -519,7 +588,9 @@ async def wallet_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         if verification.get("status") == "APPROVED":
             balance = Decimal(str(verification.get("balance") or 0))
             try:
-                await _services(context)["referrals"].notify_coin_topup_commission(request_id)
+                referrals = _services(context)["referrals"]
+                await referrals.process_coin_topup_commission_jobs()
+                await referrals.notify_coin_topup_commission(request_id)
             except Exception as exc:
                 logger.info("Coin top-up referral notification could not be sent", extra={"error_type": type(exc).__name__})
             await reply_localized(
@@ -652,6 +723,12 @@ async def wallet_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             request = await service.topup_request(request_id)
             if not request:
                 raise ValueError("Top-up request not found.")
+            if request.get("payment_verification_status") == "NOT_CHECKED":
+                try:
+                    await _retry_unrecorded_check_et_result(context, request)
+                    request = await service.topup_request(request_id) or request
+                except Exception as exc:
+                    logger.warning("Check.et result replay failed", extra={"error_type": type(exc).__name__})
             status = str(request.get("status") or "UNKNOWN")
             amount = Decimal(str(request.get("amount") or 0))
             provider = str(request.get("payment_provider") or "Not provided").upper()
@@ -729,7 +806,9 @@ async def wallet_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             amount = Decimal(str(result["amount"]))
             if status == "APPROVED":
                 try:
-                    await _services(context)["referrals"].notify_coin_topup_commission(request_id)
+                    referrals = _services(context)["referrals"]
+                    await referrals.process_coin_topup_commission_jobs()
+                    await referrals.notify_coin_topup_commission(request_id)
                 except Exception as exc:
                     logger.info("Coin top-up referral notification could not be sent", extra={"error_type": type(exc).__name__})
                 message = f"Your {amount:.2f} system coins were added. New balance: {Decimal(str(result['balance'])):.2f} coins."
@@ -751,7 +830,7 @@ async def wallet_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         ]))
     except Exception as exc:
         logger.exception("Wallet administrator action failed", extra={"callback_prefix": data.split(":", 2)[:2]})
-        await _show(update, "The wallet action failed. Check the server log and confirm migrations 005, 006, 016, 017, 021, and 022 are applied.", InlineKeyboardMarkup([
+        await _show(update, "This top-up action could not be completed. Check that migration 025 is applied, refresh the request, and retry. The transaction will be recorded as pending unless the bot confirms it.", InlineKeyboardMarkup([
             [_button("Discount Sessions", "walletadmin:discounts"), _button("Pending Top-Ups", "walletadmin:home")],
         ]))
 

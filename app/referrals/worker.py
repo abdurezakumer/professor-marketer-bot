@@ -41,6 +41,19 @@ class ReferralLifecycleWorker:
         self._stop.set()
 
     async def run_once(self) -> list[dict[str, Any]]:
+        commission_jobs = await self.service.process_coin_topup_commission_jobs()
+        for job in commission_jobs:
+            if job.get("outcome") == "RETRY":
+                logger.warning("Top-up referral commission will retry", extra={
+                    "request_id": str(job.get("topup_request_id") or ""),
+                })
+                continue
+            try:
+                await self.service.notify_coin_topup_commission(job["topup_request_id"])
+            except Exception as exc:
+                logger.info("Top-up referral notification could not be sent", extra={
+                    "error_type": type(exc).__name__,
+                })
         events = await self.service.campaign_lifecycle()
         self.last_error = None
         for event in events:
