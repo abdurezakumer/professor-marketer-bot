@@ -41,7 +41,7 @@ flowchart LR
 
 ### Vercel webhook and one-shot worker
 
-`api/index.py` verifies Telegram's webhook secret and passes updates to `process_webhook_update`. `SupabaseTelegramPersistence` claims update IDs, persists per-user state, and marks successful updates complete. The scheduled route requires `Authorization: Bearer <CRON_SECRET>` and invokes bounded, one-shot processing for due webhook updates, membership checks, draft notices, referral commissions/lifecycle, channel publishing, and CRM follow-ups. Webhook mode does not start persistent polling workers.
+`api/index.py` verifies Telegram's webhook secret and passes updates to `process_webhook_update`. `SupabaseTelegramPersistence` claims update IDs, persists per-user state, and marks successful updates complete. Migration 028 derives the Telegram user ID for each update, gives that user at most one active update lease, and drains that user's older pending updates before later ones. Migration 029 moves an update to a retained `DEAD` state after eight failures so a permanently broken update cannot block that user's queue indefinitely. The scheduled route requires `Authorization: Bearer <CRON_SECRET>` and invokes bounded, one-shot processing for due webhook updates, membership checks, draft notices, referral commissions/lifecycle, channel publishing, and CRM follow-ups. Webhook mode does not start persistent polling workers.
 
 ### Mini App
 

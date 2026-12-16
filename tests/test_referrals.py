@@ -16,6 +16,8 @@ from app.referrals.models import ReferralCampaignDraft, VerifiedPaymentEvent
 from app.referrals.payout_crypto import decrypt_payout_details, encrypt_payout_details, mask_payout_details
 from app.referrals.reward_engine import calculate_reward, round_currency
 from app.config import Settings
+
+pytestmark = pytest.mark.unit
 from app.referrals.service import ReferralService
 
 

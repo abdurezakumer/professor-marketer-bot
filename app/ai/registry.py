@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from app.ai.schemas import ModelSpec
 from app.ai.base import AIProvider
 from app.ai.providers import DeepSeekProvider, GeminiProvider, OpenAIProvider
 from app.config import Settings
+
+logger = logging.getLogger(__name__)
+
+
+async def close_provider(provider: AIProvider) -> None:
+    try:
+        await provider.aclose()
+    except Exception as exc:
+        logger.warning("AI provider client could not be closed", extra={"provider": provider.provider_key, "error_type": type(exc).__name__})
 
 
 class ProviderRegistry:

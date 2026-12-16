@@ -15,6 +15,16 @@ from app.publishing.worker import PublishingWorker
 from app.referrals.worker import ReferralLifecycleWorker
 
 logger = logging.getLogger(__name__)
+_WEBHOOK_ERROR_TRACKER_KEY = "_webhook_handler_errors"
+_WEBHOOK_ERROR_OBSERVER_REGISTERED_KEY = "_webhook_error_observer_registered"
+
+
+async def _track_webhook_handler_error(update: object, context: Any) -> None:
+    """Remember callback failures that PTB reports without re-raising to its caller."""
+    errors = context.application.bot_data.get(_WEBHOOK_ERROR_TRACKER_KEY)
+    if isinstance(errors, list):
+        error = context.error
+        errors.append(error if isinstance(error, BaseException) else RuntimeError("Unknown handler error"))
 
 
 class SupabaseTelegramPersistence(BasePersistence[dict[str, Any], dict[str, Any], dict[str, Any]]):
@@ -171,8 +181,17 @@ async def process_webhook_update(
     if not update_already_claimed and not await persistence.claim_webhook_update(update_id, payload):
         return False
 
+    if not application.bot_data.get(_WEBHOOK_ERROR_OBSERVER_REGISTERED_KEY):
+        application.add_error_handler(_track_webhook_handler_error, block=True)
+        application.bot_data[_WEBHOOK_ERROR_OBSERVER_REGISTERED_KEY] = True
+    handler_errors: list[BaseException] = []
+    application.bot_data[_WEBHOOK_ERROR_TRACKER_KEY] = handler_errors
     try:
         await application.process_update(update)
+        if handler_errors:
+            raise RuntimeError(
+                f"Telegram update handler failed ({type(handler_errors[0]).__name__})."
+            ) from handler_errors[0]
         user = update.effective_user
         if user:
             application.mark_data_for_update_persistence(user_ids={user.id})
@@ -186,6 +205,8 @@ async def process_webhook_update(
         except Exception:
             logger.exception("Could not record failed Telegram webhook update", extra={"update_id": update_id})
         raise
+    finally:
+        application.bot_data.pop(_WEBHOOK_ERROR_TRACKER_KEY, None)
 
 
 async def run_scheduled_tasks(application: Any) -> dict[str, int]:

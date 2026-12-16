@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.ai.prompts_calendar import CALENDAR_SYSTEM_PROMPT
-from app.ai.registry import ProviderRegistry
+from app.ai.registry import ProviderRegistry, close_provider
 from app.ai.schemas import ProviderFailure
 from app.ai.structured_output import generate_validated_structured
 from app.config import Settings
@@ -89,6 +89,8 @@ class CalendarPlanner:
         except ValueError as exc:
             await self._log_usage(active, spec, None, "malformed_output")
             raise ValueError("The selected model returned an invalid content calendar after one repair attempt. Try again.") from exc
+        finally:
+            await close_provider(provider)
         await self._log_usage(active, spec, response, None)
         allowed_categories = strategy.get("content_categories") or []
         for slot in proposal.slots:

@@ -51,6 +51,9 @@ class GeminiProvider(AIProvider):
     def __init__(self, api_key: str, timeout_seconds: int = 60) -> None:
         self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=timeout_seconds * 1000))
 
+    async def aclose(self) -> None:
+        await self.client.aio.aclose()
+
     async def generate_structured(
         self,
         *,

@@ -8,6 +8,8 @@ from telegram.error import TimedOut
 from app.config import Settings
 from app.publishing.worker import PublishingWorker
 
+pytestmark = pytest.mark.worker
+
 
 class FakeContentRepository:
     def __init__(self, post):

@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 from supabase import Client
 
 from app.ai.base import provider_failure_hint
+from app.ai.registry import close_provider
 from app.config import Settings, get_settings
 from app.database.client import SupabaseDatabase
 from app.ai.schemas import GenerationRequest, StructuredContent
@@ -31,7 +32,7 @@ from app.referrals.models import ReferralCampaignDraft
 
 logger = logging.getLogger("admin_miniapp")
 MAX_BODY_BYTES = 32768
-INIT_DATA_MAX_AGE_SECONDS = 24 * 60 * 60
+INIT_DATA_MAX_AGE_SECONDS = 60 * 60
 
 
 def validate_init_data(
@@ -740,14 +741,17 @@ async def _dispatch_action(services: dict[str, object], admin_id: int, action: s
         provider_key = active["active_provider"]
         if not services["registry"].is_configured(provider_key):
             raise ValueError(f"{provider_key.title()} is selected, but its API key is not configured.")
+        provider = services["registry"].create(provider_key)
         try:
-            response = await services["registry"].create(provider_key).test_connection(active["active_model_id"])
+            response = await provider.test_connection(active["active_model_id"])
         except Exception as exc:
             await settings_repo.audit(admin_id, "ai_provider_test_failed", "ai_provider_settings", "global",
                                       new={"provider": provider_key, "model_id": active["active_model_id"],
                                            "error_type": type(exc).__name__,
                                            "error_code": getattr(exc, "error_code", None)})
             raise ValueError(f"Provider test failed: {provider_failure_hint(exc)} The active selection was not changed.") from exc
+        finally:
+            await close_provider(provider)
         await settings_repo.audit(admin_id, "ai_provider_test_succeeded", "ai_provider_settings", "global",
                                   new={"provider": provider_key, "model_id": active["active_model_id"]})
         return {"ok": True, "provider": provider_key, "model_id": active["active_model_id"],

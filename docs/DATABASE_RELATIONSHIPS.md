@@ -2,7 +2,7 @@
 
 The numbered SQL migrations are the schema source of truth. This inventory scans `migrations/*.sql`; it does not connect to or alter a live Supabase project. Apply migrations in numeric order. Column additions, RLS grants, and RPC bodies may be introduced in later migrations than a table's first creation.
 
-**Tables discovered:** 48. **SQL functions discovered:** 96.
+**Tables discovered:** 48. **SQL functions discovered:** 97.
 
 ## Tables and declared foreign keys
 
@@ -157,6 +157,7 @@ The numbered SQL migrations are the schema source of truth. This inventory scans
 - `submit_academic_project_payment_receipt` — defined in `018_manual_project_payment_receipts.sql`; application callers and RPC payloads are listed in [Function Relationship Map](FUNCTION_RELATIONSHIP_MAP.md).
 - `submit_academic_project_rating` — defined in `023_customer_service_commissions_and_project_ratings.sql`; application callers and RPC payloads are listed in [Function Relationship Map](FUNCTION_RELATIONSHIP_MAP.md).
 - `submit_system_coin_topup_receipt` — defined in `006_verified_coin_topups.sql`; application callers and RPC payloads are listed in [Function Relationship Map](FUNCTION_RELATIONSHIP_MAP.md).
+- `telegram_update_user_id` — defined in `028_serialize_telegram_user_updates.sql`; application callers and RPC payloads are listed in [Function Relationship Map](FUNCTION_RELATIONSHIP_MAP.md).
 - `transition_content_post` — defined in `001_phase1_marketing.sql`; application callers and RPC payloads are listed in [Function Relationship Map](FUNCTION_RELATIONSHIP_MAP.md).
 - `update_referral_campaign_draft` — defined in `002_referral_campaigns.sql`; application callers and RPC payloads are listed in [Function Relationship Map](FUNCTION_RELATIONSHIP_MAP.md).
 

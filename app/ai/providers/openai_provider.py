@@ -26,6 +26,9 @@ class OpenAIProvider(AIProvider):
     def __init__(self, api_key: str, timeout_seconds: int = 60) -> None:
         self.client = AsyncOpenAI(api_key=api_key, timeout=timeout_seconds, max_retries=0)
 
+    async def aclose(self) -> None:
+        await self.client.close()
+
     async def generate_structured(
         self,
         *,

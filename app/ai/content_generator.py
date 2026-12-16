@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from app.ai.prompt_builder import build_generation_prompts, build_repair_prompt
 from app.ai.image_generator import generate_post_image
-from app.ai.registry import ProviderRegistry
+from app.ai.registry import ProviderRegistry, close_provider
 from app.ai.schemas import (
     ErrorClass,
     GenerationRequest,
@@ -162,42 +162,45 @@ class ContentGenerator:
         strategy = await self.settings_repo.active_strategy()
         if not strategy:
             raise RuntimeError("No active marketing strategy exists. Apply the database migration first.")
-        provider = self.registry.create(provider_key)
         recent = await self.content.recent_summaries()
+        provider = self.registry.create(provider_key)
         generated: list[tuple[StructuredContent, NormalizedAIResponse, dict[str, Any]]] = []
-        for index in range(1, request.alternatives + 1):
-            system_prompt, user_prompt = build_generation_prompts(request, strategy, recent, index)
-            response = await self._generate_with_repair(
-                provider, provider_key, model_id, system_prompt, user_prompt, spec,
-                active.get("generation_parameters") or {}, "content_generation",
-            )
-            try:
-                structured = StructuredContent.model_validate(_parse_json(response.text))
-            except (ValueError, ValidationError) as exc:
-                await self._log_usage(response, spec, "content_generation", "malformed_output")
-                raise ValueError("The selected model returned content that did not match the required schema. Try again or select another model.") from exc
+        try:
+            for index in range(1, request.alternatives + 1):
+                system_prompt, user_prompt = build_generation_prompts(request, strategy, recent, index)
+                response = await self._generate_with_repair(
+                    provider, provider_key, model_id, system_prompt, user_prompt, spec,
+                    active.get("generation_parameters") or {}, "content_generation",
+                )
+                try:
+                    structured = StructuredContent.model_validate(_parse_json(response.text))
+                except (ValueError, ValidationError) as exc:
+                    await self._log_usage(response, spec, "content_generation", "malformed_output")
+                    raise ValueError("The selected model returned content that did not match the required schema. Try again or select another model.") from exc
 
-            if request.campaign_id:
-                if not request.campaign_context:
-                    raise ValueError("Campaign content needs authoritative terms loaded from the database.")
-                errors = validate_campaign_copy(structured.model_dump(mode="json"), request.campaign_context)
-                if errors:
-                    await self._log_usage(response, spec, "content_generation", "campaign_claim_mismatch")
-                    raise ValueError("The campaign draft did not match the saved reward terms. Generate it again or edit it manually.")
+                if request.campaign_id:
+                    if not request.campaign_context:
+                        raise ValueError("Campaign content needs authoritative terms loaded from the database.")
+                    errors = validate_campaign_copy(structured.model_dump(mode="json"), request.campaign_context)
+                    if errors:
+                        await self._log_usage(response, spec, "content_generation", "campaign_claim_mismatch")
+                        raise ValueError("The campaign draft did not match the saved reward terms. Generate it again or edit it manually.")
 
-            structured = structured.model_copy(update={
-                "category": request.category,
-                "objective": request.objective,
-                "topic": request.topic or structured.topic,
-                "target_audience": str(strategy.get("target_audience") or structured.target_audience),
-                "campaign_id": request.campaign_id,
-                "image_file_id": None,
-                "image_storage_channel_id": None,
-                "image_storage_message_id": None,
-                "image_generation_status": "UNAVAILABLE",
-            })
-            generated.append((structured, response, spec))
-            recent.append(f"{structured.category}: {structured.topic} ({structured.title})")
+                structured = structured.model_copy(update={
+                    "category": request.category,
+                    "objective": request.objective,
+                    "topic": request.topic or structured.topic,
+                    "target_audience": str(strategy.get("target_audience") or structured.target_audience),
+                    "campaign_id": request.campaign_id,
+                    "image_file_id": None,
+                    "image_storage_channel_id": None,
+                    "image_storage_message_id": None,
+                    "image_generation_status": "UNAVAILABLE",
+                })
+                generated.append((structured, response, spec))
+                recent.append(f"{structured.category}: {structured.topic} ({structured.title})")
+        finally:
+            await close_provider(provider)
 
         content_with_media = await self.prepare_media_batch([item[0] for item in generated])
 
@@ -252,12 +255,15 @@ class ContentGenerator:
         strategy = await self.settings_repo.active_strategy()
         if not strategy:
             raise RuntimeError("No active marketing strategy exists.")
-        provider = self.registry.create(active["active_provider"])
         system_prompt, user_prompt = build_generation_prompts(request, strategy, await self.content.recent_summaries())
-        response = await self._generate_with_repair(
-            provider, active["active_provider"], active["active_model_id"], system_prompt,
-            user_prompt, spec, active.get("generation_parameters") or {}, "content_revision",
-        )
+        provider = self.registry.create(active["active_provider"])
+        try:
+            response = await self._generate_with_repair(
+                provider, active["active_provider"], active["active_model_id"], system_prompt,
+                user_prompt, spec, active.get("generation_parameters") or {}, "content_revision",
+            )
+        finally:
+            await close_provider(provider)
         try:
             structured = StructuredContent.model_validate(_parse_json(response.text))
         except (ValueError, ValidationError) as exc:

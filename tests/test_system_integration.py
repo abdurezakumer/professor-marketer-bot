@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -10,6 +11,11 @@ from app.academic_projects.repository import AcademicProjectRepository
 from app.config import Settings
 from app.referrals.service import ReferralService
 from app.telegram.handlers import _telegram_error_handler, register_handlers
+from app.telegram.webhook_runtime import SupabaseTelegramPersistence, process_webhook_update
+from app.webadmin import _dispatch_action
+from telegram import Update
+
+pytestmark = pytest.mark.system_mock
 
 
 class _Query:
@@ -145,3 +151,106 @@ def test_quoted_project_migration_locks_wallet_and_queues_commission() -> None:
     assert "academic_project_id, amount, balance_after, entry_type" in sql
     assert "academic_project_coin_commission_jobs" in sql
     assert "process_verified_referral_payment" in sql
+
+
+class _WebhookPersistence(SupabaseTelegramPersistence):
+    def __init__(self) -> None:
+        super().__init__(db=SimpleNamespace())  # type: ignore[arg-type]
+        self.completed: list[int] = []
+        self.failed: list[tuple[int, str]] = []
+
+    async def claim_webhook_update(self, update_id: int, payload: dict[str, Any], lease_seconds: int = 360) -> bool:
+        return True
+
+    async def complete_webhook_update(self, update_id: int) -> None:
+        self.completed.append(update_id)
+
+    async def fail_webhook_update(self, update_id: int, error_code: str) -> None:
+        self.failed.append((update_id, error_code))
+
+
+class _WebhookApplication:
+    def __init__(self, *, handler_error: BaseException | None = None) -> None:
+        self.bot = object()
+        self.persistence = _WebhookPersistence()
+        self.bot_data: dict[str, Any] = {}
+        self.error_handlers: list[Any] = []
+        self.handler_error = handler_error
+        self.persisted_users: list[set[int]] = []
+        self.persistence_updates = 0
+
+    def add_error_handler(self, callback: Any, block: bool = True) -> None:
+        self.error_handlers.append(callback)
+
+    async def process_update(self, update: Any) -> None:
+        # PTB consumes callback exceptions and dispatches them to its error handlers.
+        if self.handler_error:
+            context = SimpleNamespace(application=self, error=self.handler_error)
+            for callback in self.error_handlers:
+                await callback(update, context)
+
+    def mark_data_for_update_persistence(self, *, user_ids: set[int]) -> None:
+        self.persisted_users.append(user_ids)
+
+    async def update_persistence(self) -> None:
+        self.persistence_updates += 1
+
+
+@pytest.mark.asyncio
+async def test_webhook_callback_failure_is_recorded_for_retry(monkeypatch: Any) -> None:
+    update = SimpleNamespace(update_id=9001, effective_user=SimpleNamespace(id=123))
+    monkeypatch.setattr(Update, "de_json", lambda _payload, _bot: update)
+    application = _WebhookApplication(handler_error=ValueError("temporary database outage"))
+
+    with pytest.raises(RuntimeError, match="update handler failed"):
+        await process_webhook_update(application, {"update_id": 9001})  # type: ignore[arg-type]
+
+    assert application.persistence.failed == [(9001, "RuntimeError")]
+    assert application.persistence.completed == []
+    assert application.persistence_updates == 0
+    assert "_webhook_handler_errors" not in application.bot_data
+
+
+@pytest.mark.asyncio
+async def test_webhook_update_completes_when_no_callback_error(monkeypatch: Any) -> None:
+    update = SimpleNamespace(update_id=9002, effective_user=SimpleNamespace(id=123))
+    monkeypatch.setattr(Update, "de_json", lambda _payload, _bot: update)
+    application = _WebhookApplication()
+
+    assert await process_webhook_update(application, {"update_id": 9002})  # type: ignore[arg-type]
+
+    assert application.persistence.completed == [9002]
+    assert application.persistence.failed == []
+    assert application.persisted_users == [{123}]
+    assert application.persistence_updates == 1
+
+
+@pytest.mark.asyncio
+async def test_mini_app_provider_test_closes_request_scoped_client() -> None:
+    provider = SimpleNamespace(
+        test_connection=AsyncMock(return_value=SimpleNamespace(request_status=SimpleNamespace(value="SUCCEEDED"))),
+        aclose=AsyncMock(),
+    )
+    settings = SimpleNamespace(
+        active_provider=AsyncMock(return_value={"active_provider": "gemini", "active_model_id": "test-model"}),
+        audit=AsyncMock(),
+    )
+    registry = SimpleNamespace(
+        is_configured=lambda _provider: True,
+        create=lambda _provider: provider,
+    )
+    services = {
+        "content": object(),
+        "settings": settings,
+        "referrals": object(),
+        "crm": object(),
+        "wallet": object(),
+        "config": Settings(_env_file=None),
+        "registry": registry,
+    }
+
+    result = await _dispatch_action(services, 42, "settings.provider_test", {})
+
+    assert result == {"ok": True, "provider": "gemini", "model_id": "test-model", "request_status": "SUCCEEDED"}
+    provider.test_connection.assert_awaited_once_with("test-model")
+    provider.aclose.assert_awaited_once()

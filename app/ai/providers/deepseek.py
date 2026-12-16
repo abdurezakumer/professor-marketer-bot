@@ -31,6 +31,9 @@ class DeepSeekProvider(AIProvider):
             max_retries=0,
         )
 
+    async def aclose(self) -> None:
+        await self.client.close()
+
     async def generate_structured(
         self,
         *,

@@ -5,7 +5,7 @@ import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
-from app.ai.registry import ProviderRegistry
+from app.ai.registry import ProviderRegistry, close_provider
 from app.ai.schemas import ProviderFailure
 from app.ai.structured_output import generate_validated_structured
 from app.config import Settings
@@ -91,6 +91,8 @@ async def generate_crm_recommendations(
         if usage_logger:
             await usage_logger(None, model, "crm_marketing_recommendations", "invalid_output")
         raise
+    finally:
+        await close_provider(provider)
     if usage_logger:
         await usage_logger(response, model, "crm_marketing_recommendations", None)
     return report

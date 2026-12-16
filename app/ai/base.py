@@ -22,6 +22,10 @@ class ConnectionCheck(BaseModel):
 class AIProvider(ABC):
     provider_key: str
 
+    async def aclose(self) -> None:
+        """Release provider HTTP resources when a request-scoped adapter is finished."""
+        return None
+
     @abstractmethod
     async def generate_structured(
         self,

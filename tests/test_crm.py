@@ -12,6 +12,8 @@ from app.config import Settings
 from app.crm.worker import CRMFollowupWorker, followup_keyboard
 from app.crm.recommendations import MarketingIdea
 
+pytestmark = pytest.mark.worker
+
 
 def test_crm_migration_has_private_owner_checked_idempotent_workflows() -> None:
     sql = (Path(__file__).parents[1] / "migrations" / "003_phase3_crm.sql").read_text(encoding="utf-8").lower()

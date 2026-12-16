@@ -11,8 +11,8 @@ flowchart TD
     BUILD --> MODE{Runtime mode}
     MODE -->|Polling| INIT[post_init: bot identity, commands, long-running workers]
     MODE -->|Webhook| AUTH[Verify Telegram secret]
-    AUTH --> CLAIM[Claim update_id in Supabase]
-    CLAIM --> UPDATE[process_update through registered handlers]
+    AUTH --> CLAIM[Claim update_id and per-user lease in Supabase]
+    CLAIM --> UPDATE[Process one ordered update for this Telegram user]
     UPDATE --> PERSIST[Persist conversation state and complete claim]
     UPDATE -->|uncaught exception| FAIL[Log traceback, safe user reference, throttled admin alert]
     FAIL --> RETRY[Mark queued update failed for retry / return webhook failure]

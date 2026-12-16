@@ -19,6 +19,7 @@ from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, TypeHandler, filters
 
 from app.ai.base import provider_failure_hint
+from app.ai.registry import close_provider
 from app.ai.schemas import GenerationRequest, StructuredContent
 from app.i18n import load_user_language, reply_localized, set_cached_language, translate, translate_markup
 from app.marketing.analytics import format_analytics_report, period_range
@@ -826,6 +827,7 @@ async def _test_provider(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await _present(update, f"{PROVIDERS.get(provider_key, provider_key)} is selected, but its API key is not configured.", InlineKeyboardMarkup([_back()]))
         return
     await _present(update, "Testing the selected provider…", InlineKeyboardMarkup([_back()]))
+    provider = None
     try:
         provider = services["registry"].create(provider_key)
         response = await provider.test_connection(active["active_model_id"])
@@ -844,6 +846,9 @@ async def _test_provider(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await _present(update,
             f"Provider test failed: {escape(hint)} The active selection was not changed.",
             InlineKeyboardMarkup([_back()]))
+    finally:
+        if provider is not None:
+            await close_provider(provider)
 
 
 async def _view_provider(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

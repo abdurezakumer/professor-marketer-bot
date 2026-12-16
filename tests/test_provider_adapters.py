@@ -7,9 +7,11 @@ import httpx
 from openai import RateLimitError
 
 from app.ai.providers import DeepSeekProvider, GeminiProvider, OpenAIProvider
-from app.ai.registry import ProviderRegistry
+from app.ai.registry import ProviderRegistry, close_provider
 from app.ai.schemas import RequestStatus
 from app.config import Settings
+
+pytestmark = pytest.mark.provider_mock
 
 
 class SimpleResult(BaseModel):
@@ -36,6 +38,7 @@ async def test_openai_adapter_normalizes_usage_and_uses_requested_model() -> Non
     args = provider.client.chat.completions.create.await_args.kwargs
     assert args["model"] == "gpt-4.1-mini"
     assert args["response_format"]["json_schema"]["schema"]["required"] == ["result"]
+    await close_provider(provider)
 
 
 @pytest.mark.asyncio
@@ -56,6 +59,7 @@ async def test_deepseek_adapter_uses_openai_compatible_json_output() -> None:
     assert normalized.output_tokens == 5
     assert str(provider.client.base_url).rstrip("/") == "https://api.deepseek.com"
     assert provider.client.chat.completions.create.await_args.kwargs["response_format"] == {"type": "json_object"}
+    await close_provider(provider)
 
 
 @pytest.mark.asyncio
@@ -76,6 +80,7 @@ async def test_gemini_adapter_normalizes_usage(monkeypatch) -> None:
     assert normalized.output_tokens == 6
     generate.assert_awaited_once()
     assert generate.await_args.kwargs["model"] == "gemini-3.8-flash"
+    await close_provider(provider)
 
 
 @pytest.mark.asyncio
@@ -96,6 +101,7 @@ async def test_openai_rate_limit_is_classified_as_transient() -> None:
     assert error.value.response.model_id == "gpt-4.1-mini"
     assert error.value.response.request_status == RequestStatus.FAILED
     assert error.value.response.error_classification == ErrorClass.TRANSIENT
+    await close_provider(provider)
 
 
 def test_registry_does_not_allow_missing_keys_or_unknown_providers() -> None:
@@ -117,4 +123,23 @@ def test_registry_rejects_a_model_from_a_different_provider() -> None:
     ).model_dump()
     with pytest.raises(ValueError, match="does not belong"):
         registry.validate_model("gemini", model)
+
+
+@pytest.mark.asyncio
+async def test_request_scoped_provider_clients_are_closed(monkeypatch) -> None:
+    openai_client = SimpleNamespace(close=AsyncMock())
+    deepseek_client = SimpleNamespace(close=AsyncMock())
+    gemini_aio = SimpleNamespace(aclose=AsyncMock())
+    gemini_client = SimpleNamespace(aio=gemini_aio)
+    monkeypatch.setattr("app.ai.providers.openai_provider.AsyncOpenAI", lambda **_: openai_client)
+    monkeypatch.setattr("app.ai.providers.deepseek.AsyncOpenAI", lambda **_: deepseek_client)
+    monkeypatch.setattr("app.ai.providers.gemini.genai.Client", lambda **_: gemini_client)
+
+    providers = [OpenAIProvider("mock"), DeepSeekProvider("mock"), GeminiProvider("mock")]
+    for provider in providers:
+        await close_provider(provider)
+
+    openai_client.close.assert_awaited_once()
+    deepseek_client.close.assert_awaited_once()
+    gemini_aio.aclose.assert_awaited_once()
 

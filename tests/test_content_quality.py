@@ -1,7 +1,11 @@
+import pytest
+
 from app.ai.content_generator import _parse_json
 from app.ai.schemas import StructuredContent
 from app.marketing.formatter import format_content
 from app.marketing.reviewer import ContentReviewer, normalized_content_hash
+
+pytestmark = pytest.mark.unit
 
 
 def sample_content(**overrides):
