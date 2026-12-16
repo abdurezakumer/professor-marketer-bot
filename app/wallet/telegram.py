@@ -130,6 +130,58 @@ def _promo_choice_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
+async def start_topup_package(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    amount: int,
+    promo_code: str = "",
+) -> None:
+    """Resume a package chosen in the user Mini App inside the safe receipt chat flow."""
+    user = update.effective_user
+    if not user or amount not in {50, 100, 200, 500, 1000, 3000}:
+        return
+    service = _services(context)["wallet"]
+    action: dict[str, Any] = {
+        "kind": "topup_promo",
+        "amount": str(amount),
+        "idempotency_key": str(uuid4()),
+    }
+    if context.application.bot_data["services"]["config"].demo_mode:
+        await _show(update, "Coin top-ups are unavailable in this demo.", _wallet_keyboard(demo_mode=True))
+        return
+    if promo_code:
+        promo = await service.active_discount_code(promo_code)
+        if not promo:
+            await _show(
+                update,
+                f"The promotion code was no longer active. You can continue with {amount:,} coins without it, or return to your wallet.",
+                InlineKeyboardMarkup([
+                    [_button("Continue without code", "wallet:promo:skip")],
+                    [_button("Open Wallet", "wallet:home")],
+                ]),
+            )
+            context.user_data["wallet_pending"] = action
+            return
+        action.update({
+            "kind": "topup_provider",
+            "promo_code": str(promo.get("promo_code") or ""),
+            "discount_percent": str(promo.get("discount_percent") or 0),
+        })
+        context.user_data["wallet_pending"] = action
+        await _show(
+            update,
+            f"<b>{amount:,} system coins</b> · promo <code>{promo['promo_code']}</code> applied ({Decimal(str(promo['discount_percent'])):.2f}% off). Choose where you will pay:",
+            _provider_keyboard(),
+        )
+        return
+    context.user_data["wallet_pending"] = action
+    await _show(
+        update,
+        f"<b>{amount:,} system coins</b>. Would you like to apply a promotion code before choosing a payment method?",
+        _promo_choice_keyboard(),
+    )
+
+
 def _promo_retry_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [_button("Continue without code", "wallet:promo:skip")],

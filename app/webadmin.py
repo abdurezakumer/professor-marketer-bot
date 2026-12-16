@@ -848,7 +848,8 @@ class MiniAppRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/admin/dashboard":
                 data = _load_dashboard(self.settings)
             elif path == "/api/user/dashboard":
-                data = asyncio.run(dispatch_user_action(self.server.services, user_id, "dashboard.get", {}))  # type: ignore[attr-defined]
+                dashboard_params = {"page": body.get("page", 0)} if isinstance(body, dict) else {}
+                data = asyncio.run(dispatch_user_action(self.server.services, user_id, "dashboard.get", dashboard_params))  # type: ignore[attr-defined]
             else:
                 action = body.get("action")
                 params = body.get("params", {})

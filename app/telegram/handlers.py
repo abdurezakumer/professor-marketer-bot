@@ -4,6 +4,7 @@ import asyncio
 import calendar as month_calendar
 import logging
 import json
+import re
 import threading
 import time
 from datetime import date, datetime, time, timezone
@@ -392,11 +393,69 @@ async def _complete_start(update: Update, context: ContextTypes.DEFAULT_TYPE, st
             dashboard_text += "\n\n<i>🌐 Admin Mini App is unavailable until its public HTTPS URL is configured.</i>"
         await _present_start_dashboard(update, context, dashboard_text, _admin_dashboard_keyboard(config))
     elif chat and chat.type == "private":
+        if user and await _route_user_mini_app_start(update, context, start_parameter):
+            return
         dashboard_text = await _customer_dashboard_text(context, user, welcome_text) if user else "Main Dashboard"
         keyboard = await _customer_dashboard_keyboard_for(context, user.id) if user else _customer_dashboard_keyboard()
         await _present_start_dashboard(update, context, dashboard_text, keyboard)
     else:
         await _present(update, welcome_text, parse_mode=None)
+
+
+async def _route_user_mini_app_start(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, start_parameter: str,
+) -> bool:
+    """Open the requested customer workflow from a Mini App Telegram deep link."""
+    user = update.effective_user
+    if not user or user.id in _services(context)["config"].admin_ids:
+        return False
+    if start_parameter in {"web_wallet", "web_projects", "web_write", "web_referrals", "web_help", "web_support"}:
+        if start_parameter == "web_wallet":
+            from app.wallet.telegram import show_user_wallet
+            await show_user_wallet(update, context)
+        elif start_parameter == "web_projects":
+            from app.academic_projects.telegram import show_user_projects
+            await show_user_projects(update, context)
+        elif start_parameter == "web_write":
+            from app.academic_projects.telegram import start_project_types
+            await start_project_types(update, context)
+        elif start_parameter == "web_referrals":
+            from app.telegram.referral_handlers import start_referrals_command
+            await start_referrals_command(update, context)
+        elif start_parameter == "web_help":
+            await _present(update, _HELP_DASHBOARD_TEXT, _help_dashboard_keyboard())
+        else:
+            context.user_data["customer_dashboard_pending"] = "support_request"
+            await _present(
+                update,
+                "Send your support question in one message (2–1,500 characters). It will be shared privately with the configured support team.",
+                InlineKeyboardMarkup([[_button("Cancel", "user:cancel"), _button("Main Dashboard", "user:main")]]),
+                parse_mode=None,
+            )
+        return True
+
+    package_match = re.fullmatch(r"coin_(50|100|200|500|1000|3000)(?:_([A-Za-z0-9-]{6,31}))?", start_parameter)
+    if package_match:
+        from app.wallet.telegram import start_topup_package
+        await start_topup_package(update, context, int(package_match.group(1)), package_match.group(2) or "")
+        return True
+
+    project_match = re.fullmatch(r"p_([0-9a-fA-F-]{36})", start_parameter)
+    if project_match:
+        project_id = project_match.group(1)
+        repo = _services(context)["academic_projects"]
+        if await repo.is_active_staff(user.id):
+            project = await repo.get_for_staff(project_id, user.id)
+            if project:
+                from app.academic_projects.telegram import _staff_project_detail
+                await _staff_project_detail(update, context, project)
+                return True
+        project = await repo.get_for_user(project_id, user.id)
+        if project:
+            from app.academic_projects.telegram import _show_project_dashboard
+            await _show_project_dashboard(update, context, project)
+            return True
+    return False
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

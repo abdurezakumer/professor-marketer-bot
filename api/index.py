@@ -150,7 +150,8 @@ class handler(BaseHTTPRequestHandler):
 
                 data = _load_dashboard(settings)
             elif path == "/api/user/dashboard":
-                data = asyncio.run(dispatch_user_action(_services(), user_id, "dashboard.get", {}))
+                dashboard_params = {"page": payload.get("page", 0)} if isinstance(payload, dict) else {}
+                data = asyncio.run(dispatch_user_action(_services(), user_id, "dashboard.get", dashboard_params))
             else:
                 action = payload.get("action")
                 params = payload.get("params", {})
