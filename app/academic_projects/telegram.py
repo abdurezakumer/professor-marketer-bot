@@ -474,7 +474,7 @@ def _project_dashboard_keyboard(
         else:
             submit_label = "📨 Review & Send to Admin"
         rows.append([_button(submit_label if ready else "➕ Add required items", f"project:submit:{project_id}")])
-        rows.append([_button("❌ Cancel Project", f"project:cancel:{project_id}"), _button("Main Dashboard", "user:main")])
+        rows.append([_button("🗑 Delete Draft", f"project:delete:ask:{project_id}"), _button("Main Dashboard", "user:main")])
     else:
         rows.append([_button("Project Details", f"project:open:{project_id}"), _button("My Projects", "project:list")])
         if project.get("status") not in {"CANCELLED", "COMPLETED", "DELIVERED"}:
@@ -519,6 +519,7 @@ async def _show_project_dashboard(
             f"<b>📋 {service} · {escape(str(project.get('project_code') or ''))}</b>",
             "<b>What do you already have ready to send?</b>",
             "Use the buttons to add the details and files needed for this project type.",
+            "<i>We’ll remind you if this draft stays inactive. Drafts are removed after 7 days without activity.</i>",
         ]
         if project.get("deadline"):
             lines.append(f"Deadline: {escape(str(project['deadline'])[:10])}")
@@ -614,18 +615,32 @@ async def show_user_projects(
     if clamped_page != page:
         page = clamped_page
         projects, _ = await _repo(context).list_for_user(user.id, page=page, page_size=8)
-    lines = [f"<b>📁 My Academic Projects · {page + 1}/{page_count}</b>"]
+    lines = [
+        "<b>📁 MY ACADEMIC PROJECTS</b>",
+        f"<i>Page {page + 1}/{page_count} · {total} project{'s' if total != 1 else ''}</i>",
+        "━━━━━━━━━━━━━━━━━━",
+    ]
     if notice:
-        lines.append(f"✅ {escape(notice)}")
-    lines.append("Drafts are automatically removed after 7 days without activity.")
+        lines.extend([f"✅ <b>{escape(notice)}</b>", ""])
+    lines.append("<i>Drafts inactive for 6 days get a reminder and are removed after 7 days without activity.</i>")
     rows: list[list[InlineKeyboardButton]] = []
-    for project in projects:
+    for index, project in enumerate(projects, start=page * 8 + 1):
         title = str(project.get("project_title") or SERVICE_LABELS.get(str(project.get("service_type")), "New project"))
-        status = STATUS_LABELS.get(str(project.get("status")), str(project.get("status")))
-        lines.append(f"• <code>{escape(str(project.get('project_code') or ''))}</code> · {escape(title[:60])} · {escape(status)} · {int(project.get('progress_percent') or 0)}%")
-        rows.append([_button(f"{str(project.get('project_code'))} · {title[:22]}", f"project:open:{project['id']}")])
+        service_type = str(project.get("service_type") or "")
+        service = SERVICE_LABELS.get(service_type, service_type.replace("_", " ").title())
+        raw_status = str(project.get("status") or "")
+        status = STATUS_LABELS.get(raw_status, raw_status.replace("_", " ").title())
+        status_icon = "📝" if raw_status == "DRAFT" else "✅" if raw_status in {"DELIVERED", "COMPLETED"} else "🔄"
+        percent = int(project.get("progress_percent") or 0)
+        lines.extend([
+            f"<b>{index}. {escape(title[:70])}</b>",
+            f"<code>{escape(str(project.get('project_code') or ''))}</code> · {escape(service)}",
+            f"{status_icon} <b>{escape(status)}</b> · {percent}% {_progress_bar(percent)}",
+            "",
+        ])
+        rows.append([_button(f"📂 {str(project.get('project_code') or 'Project')} · {title[:20]}", f"project:open:{project['id']}")])
     if not projects:
-        lines.append("You don't have any active projects yet.")
+        lines.extend(["<b>No projects yet</b>", "Start a project and its progress will appear here."])
     rows.extend([
         [_button("✍️ Create a Project", "user:write")],
         [_button("🏠 Main Dashboard", "user:main")],
@@ -936,7 +951,8 @@ async def _admin_queue(
     if clamped_page != page:
         page = clamped_page
         rows, _ = await _repo(context).list_for_admin(status, page=page, page_size=8)
-    lines = [f"<b>📋 Academic Projects · {page + 1}/{page_count}</b>"]
+    active_filter = "All projects" if status is None else STATUS_LABELS.get(status, status.replace("_", " ").title())
+    lines = [f"<b>📋 Academic Projects · {escape(active_filter)} · {page + 1}/{page_count}</b>"]
     buttons: list[list[InlineKeyboardButton]] = []
     for project in rows:
         label = str(project.get("project_title") or SERVICE_LABELS.get(str(project.get("service_type")), "New project"))[:32]
@@ -947,7 +963,8 @@ async def _admin_queue(
         lines.append("No projects are in this queue.")
     buttons.extend([
         [_button("Submitted", "project:admin:filter:SUBMITTED"), _button("In Progress", "project:admin:filter:IN_PROGRESS")],
-        [_button("All projects", "project:admin:list"), _button("Admin Dashboard", "mkt:main")],
+        [_button("📝 Drafts", "project:admin:filter:DRAFT"), _button("All projects", "project:admin:list")],
+        [_button("Admin Dashboard", "mkt:main")],
     ])
     navigation: list[InlineKeyboardButton] = []
     if page > 0:
@@ -957,7 +974,7 @@ async def _admin_queue(
         callback = f"project:admin:list:{page + 1}" if not status else f"project:admin:filter:{status}:{page + 1}"
         navigation.append(_button("Next ›", callback))
     if navigation:
-        buttons.insert(-2, navigation)
+        buttons.insert(-3, navigation)
     await _show(update, context, "\n".join(lines), InlineKeyboardMarkup(buttons))
 
 
@@ -1952,15 +1969,55 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await _deliver_submission_brief_to_admins(context, project)
             await _show_project_dashboard(update, context, project)
             return
+        if data.startswith("project:delete:ask:"):
+            project_id = _parse_project_id(parts[3])
+            project = await _repo(context).get_for_user(project_id, user.id)
+            if not project or project.get("status") != "DRAFT":
+                await _show(update, context, "Only an editable draft can be deleted.", InlineKeyboardMarkup([[_button("📁 My Projects", "project:list")]]))
+                return
+            await _show(
+                update, context,
+                f"<b>Delete draft {escape(str(project.get('project_code') or ''))}?</b>\nThis removes the draft and its saved project details from your projects. This action can’t be undone.",
+                InlineKeyboardMarkup([[
+                    _button("🗑 Confirm Delete", f"project:delete:confirm:{project_id}"),
+                    _button("↩️ Keep Draft", f"project:open:{project_id}"),
+                ]]),
+            )
+            return
         if data.startswith("project:cancel:"):
+            # Older draft keyboards used Cancel Project. Preserve the action,
+            # but route it through the new confirmation screen.
             project_id = _parse_project_id(parts[2])
-            project = await _repo(context).cancel_draft(project_id, user.id)
-            if project:
-                await _repo(context).record_event(project_id, user.id, "CANCELLED", {"source": "customer"})
+            await _show(
+                update, context,
+                "Delete this draft and its saved project details? This action can’t be undone.",
+                InlineKeyboardMarkup([[
+                    _button("🗑 Confirm Delete", f"project:delete:confirm:{project_id}"),
+                    _button("↩️ Keep Draft", f"project:open:{project_id}"),
+                ]]),
+            )
+            return
+        if data.startswith("project:delete:confirm:"):
+            project_id = _parse_project_id(parts[3])
+            project = await _repo(context).get_for_user(project_id, user.id)
+            if not project or project.get("status") != "DRAFT":
+                await show_user_projects(update, context, notice="Only an editable draft can be deleted.")
+                return
+            file_rows = await _repo(context).files(project_id)
+            deleted = await _repo(context).delete_draft(project_id, user.id)
+            if deleted:
+                for file_row in file_rows:
+                    channel_id = file_row.get("storage_channel_id")
+                    message_id = file_row.get("storage_message_id")
+                    if not channel_id or not message_id:
+                        continue
+                    try:
+                        await context.bot.delete_message(chat_id=int(channel_id), message_id=int(message_id))
+                    except (TelegramError, TypeError, ValueError) as exc:
+                        logger.info("A stored draft file could not be removed from Telegram", extra={"error_type": type(exc).__name__})
             await show_user_projects(
                 update, context,
-                notice=("The canceled draft was removed from My Projects." if project
-                        else "Only an editable draft can be canceled."),
+                notice=("Draft deleted." if deleted else "Only an editable draft can be deleted."),
             )
             return
         if data.startswith("project:open:"):

@@ -8,6 +8,7 @@ from typing import Any
 from telegram import Update
 from telegram.ext import BasePersistence, PersistenceInput
 
+from app.academic_projects.worker import AcademicProjectDraftExpiryWorker
 from app.crm.worker import CRMFollowupWorker
 from app.database.client import SupabaseDatabase, result_rows
 from app.publishing.worker import PublishingWorker
@@ -194,7 +195,7 @@ async def run_scheduled_tasks(application: Any) -> dict[str, int]:
     if not isinstance(persistence, SupabaseTelegramPersistence):
         raise RuntimeError("Scheduled runtime is missing Supabase Telegram persistence.")
 
-    counts = {"updates": 0, "publishing": 0, "referrals": 0, "crm": 0, "membership_checks": 0}
+    counts = {"updates": 0, "publishing": 0, "referrals": 0, "crm": 0, "membership_checks": 0, "project_expiry_notices": 0}
     if datetime.now(timezone.utc).minute == 0:
         try:
             await persistence.purge_old_processed_updates()
@@ -212,6 +213,14 @@ async def run_scheduled_tasks(application: Any) -> dict[str, int]:
         counts["membership_checks"] = await _run_membership_checks(application, persistence)
     except Exception:
         logger.exception("Scheduled Telegram membership checks failed")
+
+    try:
+        expiry_worker = AcademicProjectDraftExpiryWorker(
+            services["academic_projects"], services["crm"], application.bot,
+        )
+        counts["project_expiry_notices"] = await expiry_worker.run_once()
+    except Exception:
+        logger.exception("Scheduled academic project expiry notices failed")
 
     if not services["config"].demo_mode:
         try:

@@ -11,6 +11,7 @@ from telegram.ext import AIORateLimiter
 from app.ai.content_generator import ContentGenerator
 from app.ai.registry import ProviderRegistry
 from app.academic_projects import AcademicProjectRepository
+from app.academic_projects.worker import AcademicProjectDraftExpiryWorker
 from app.config import get_settings
 from app.crm import CRMRepository
 from app.crm.worker import CRMFollowupWorker
@@ -66,6 +67,14 @@ async def post_init(application: Application) -> None:
     worker = PublishingWorker(services["config"], services["content"], application.bot)
     services["worker"] = worker
     services["worker_task"] = application.create_task(worker.run(), name="persistent-publishing-worker")
+    expiry_worker = AcademicProjectDraftExpiryWorker(
+        services["academic_projects"], services["crm"], application.bot,
+        services["config"].scheduler_poll_interval_seconds,
+    )
+    services["project_expiry_worker"] = expiry_worker
+    services["project_expiry_task"] = application.create_task(
+        expiry_worker.run(), name="academic-project-draft-expiry-notifications",
+    )
     if not services["config"].demo_mode:
         try:
             await services["referrals"].ensure_service_commission_campaign()
@@ -97,6 +106,10 @@ async def post_shutdown(application: Application) -> None:
     referral_task = services.get("referral_worker_task")
     if referral_worker:
         referral_worker.stop()
+    expiry_worker = services.get("project_expiry_worker")
+    expiry_task = services.get("project_expiry_task")
+    if expiry_worker:
+        expiry_worker.stop()
     crm_worker = services.get("crm_worker")
     crm_task = services.get("crm_worker_task")
     if crm_worker:
@@ -111,6 +124,11 @@ async def post_shutdown(application: Application) -> None:
             await referral_task
         except Exception:
             logger.exception("Referral lifecycle worker stopped with an error")
+    if expiry_task:
+        try:
+            await expiry_task
+        except Exception:
+            logger.exception("Academic project draft expiry notifier stopped with an error")
     if crm_task:
         try:
             await crm_task

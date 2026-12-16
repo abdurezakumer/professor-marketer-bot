@@ -242,12 +242,28 @@ class AcademicProjectRepository:
             await self.record_event(project_id, telegram_user_id, event, details or patch)
         return row
 
-    async def cancel_draft(self, project_id: str, telegram_user_id: int) -> dict[str, Any] | None:
-        return result_one(await self.db.execute(
-            self.db.client.table("academic_projects").update({
-                "status": "CANCELLED", "updated_at": datetime.now(timezone.utc).isoformat(),
-            }).eq("id", project_id).eq("telegram_user_id", telegram_user_id).eq("status", "DRAFT").select("*")
-        ))
+    async def delete_draft(self, project_id: str, telegram_user_id: int) -> bool:
+        result = result_one(await self.db.rpc("delete_academic_project_draft", {
+            "p_project": project_id,
+            "p_telegram_user_id": telegram_user_id,
+        }))
+        return bool(result and result.get("outcome") == "DELETED")
+
+    async def claim_expiry_notices(
+        self, claim_token: str, limit: int = 20, lease_seconds: int = 300,
+    ) -> list[dict[str, Any]]:
+        return result_rows(await self.db.rpc("claim_academic_project_expiry_notices", {
+            "p_claim_token": claim_token,
+            "p_limit": limit,
+            "p_lease_seconds": lease_seconds,
+        }))
+
+    async def mark_expiry_notice_sent(self, notification_id: str, claim_token: str) -> bool:
+        result = result_one(await self.db.rpc("mark_academic_project_expiry_notice_sent", {
+            "p_notification": notification_id,
+            "p_claim_token": claim_token,
+        }))
+        return bool(result and result.get("sent"))
 
     async def save_file(self, row: dict[str, Any]) -> dict[str, Any] | None:
         return result_one(await self.db.execute(
