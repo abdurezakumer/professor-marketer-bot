@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from decimal import Decimal, ROUND_HALF_UP
 import logging
 import re
@@ -171,32 +172,50 @@ class SystemCoinWalletService:
                 response_data = {"success": False, "code": "receipt_input_missing"}
 
             if files or payload.get("receipt_text") or payload.get("receipt_url") or payload.get("transaction_number"):
-                try:
-                    async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=6.0)) as client:
-                        if files:
-                            response = await client.post(
-                                "https://api.check.et/api/v1/verify",
-                                headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": request_key},
-                                data=payload,
-                                files=files,
+                async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=4.0)) as client:
+                    for attempt in range(3):
+                        try:
+                            if files:
+                                response = await client.post(
+                                    "https://api.check.et/api/v1/verify",
+                                    headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": request_key},
+                                    data=payload,
+                                    files=files,
+                                )
+                            else:
+                                json_payload: dict[str, Any] = dict(payload)
+                                json_payload["expected_amount"] = float(expected_amount)
+                                json_payload["max_age_minutes"] = int(self.config.system_coin_topup_max_receipt_age_hours * 60)
+                                json_payload["require_receiver_match"] = True
+                                response = await client.post(
+                                    "https://api.check.et/api/v1/verify",
+                                    headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": request_key},
+                                    json=json_payload,
+                                )
+                            http_status = response.status_code
+                            parsed = response.json()
+                            response_data = parsed if isinstance(parsed, dict) else {"success": False, "code": "invalid_response"}
+                        except (httpx.HTTPError, ValueError) as exc:
+                            logger.info(
+                                "Check.et verification attempt failed",
+                                extra={"attempt": attempt + 1, "error_type": type(exc).__name__},
                             )
-                        else:
-                            json_payload: dict[str, Any] = dict(payload)
-                            json_payload["expected_amount"] = float(expected_amount)
-                            json_payload["max_age_minutes"] = int(self.config.system_coin_topup_max_receipt_age_hours * 60)
-                            json_payload["require_receiver_match"] = True
-                            response = await client.post(
-                                "https://api.check.et/api/v1/verify",
-                                headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": request_key},
-                                json=json_payload,
-                            )
-                    http_status = response.status_code
-                    parsed = response.json()
-                    response_data = parsed if isinstance(parsed, dict) else {"success": False, "code": "invalid_response"}
-                except (httpx.HTTPError, ValueError) as exc:
-                    logger.info("Check.et verification could not complete", extra={"error_type": type(exc).__name__})
-                    response_data = {"success": False, "code": "provider_unavailable", "retryable": True}
-                    http_status = 503
+                            response_data = {"success": False, "code": "provider_unavailable", "retryable": True}
+                            http_status = 503
+
+                        retryable = bool(response_data.get("retryable")) or http_status in {429, 502, 503}
+                        logger.info(
+                            "Check.et verification response",
+                            extra={"attempt": attempt + 1, "http_status": http_status, "check_code": response_data.get("code")},
+                        )
+                        if not retryable or attempt == 2:
+                            break
+                        retry_after = response_data.get("retry_after")
+                        try:
+                            delay = min(max(float(retry_after), 1.0), 5.0) if retry_after is not None else float(attempt + 1)
+                        except (TypeError, ValueError):
+                            delay = float(attempt + 1)
+                        await asyncio.sleep(delay)
         try:
             result = result_one(await self.db.rpc("record_check_et_system_coin_topup_verification", {
                 "p_request_id": str(request_id),

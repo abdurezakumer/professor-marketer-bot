@@ -534,9 +534,18 @@ async def wallet_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             )
         else:
             verification_note = str(verification.get("verification_details") or "Check.et could not confirm the payment. Admin review is required.")
+            verification_code = str(verification.get("verification_code") or "")
+            if verification_code == "provider_unavailable":
+                check_status = "Check.et's bank receipt service is temporarily unavailable after automatic retries. Your request is with an admin for review."
+            elif verification_code in {"account_mismatch", "receiver_mismatch", "receiver_unknown"}:
+                check_status = "Check.et could not match the payment recipient. Your request is with an admin for review."
+            elif verification_code in {"amount_mismatch", "too_old", "date_unknown", "not_completed", "duplicate"}:
+                check_status = "Check.et could not confirm the payment amount, date, completion, or uniqueness. Your request is with an admin for review."
+            else:
+                check_status = "Check.et could not confirm it, so your request is with an admin for review."
             await reply_localized(
                 message,
-                f"🕓 Your {input_type.upper()} was received for {amount:.2f} coins.{discount_note} Expected payment: {expected_etb:.2f} ETB. Check.et could not confirm it, so it has been sent for admin review. No coins have been added yet.",
+                f"🕓 Your {input_type.upper()} was received for {amount:.2f} coins.{discount_note} Expected payment: {expected_etb:.2f} ETB. {check_status} No coins have been added yet.",
                 user.id,
                 reply_markup=_wallet_keyboard(),
             )
