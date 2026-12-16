@@ -90,7 +90,7 @@ Copy-Item .env.example .env
 python -m app.webhook_admin set
 ```
 
-The command prints webhook status, not the bot token. The webhook URL must be the deployed Vercel URL. Do not run polling mode for the same bot token while this webhook is active. In the bot's private chat, `/admin` opens the Mini App.
+The command prints webhook status, not the bot token. The webhook URL must be the deployed Vercel URL. Do not run polling mode for the same bot token while this webhook is active. In the bot's private chat, `/admin` opens the Mini App. The Vercel handler serves it at `/admin` and keeps `/login` as an alias for older Telegram Web App URLs.
 
 ## Local development
 

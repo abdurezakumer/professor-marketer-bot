@@ -81,7 +81,7 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/cron/run":
             self._handle_scheduled_runtime()
             return
-        if path in {"/", "/admin", "/admin/"}:
+        if path in {"/", "/admin", "/admin/", "/login"}:
             nonce = secrets.token_urlsafe(18)
             document = _ADMIN_HTML if path.startswith("/admin") else _HTML
             body = document.replace("__NONCE__", nonce).encode("utf-8")
@@ -94,7 +94,7 @@ class handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self) -> None:  # noqa: N802
         path = self._route_path()
-        if path in {"/", "/admin", "/admin/"}:
+        if path in {"/", "/admin", "/admin/", "/login"}:
             self._respond(HTTPStatus.OK, "text/html; charset=utf-8", b"", head_only=True)
         elif path == "/healthz":
             self._respond(HTTPStatus.OK, "text/plain; charset=utf-8", b"", head_only=True)

@@ -27,17 +27,17 @@ Reviewed `README.md`, `docs/SYSTEM_ARCHITECTURE.md`, `docs/FUNCTION_RELATIONSHIP
 
 | Measure | Result |
 |---|---:|
-| Collected pytest cases | 66 |
-| Passed | 65 |
+| Collected pytest cases | 67 |
+| Passed | 66 |
 | Failed | 0 |
 | Skipped | 1 |
 | Functions/methods discovered | 617 |
-| Function/method bodies entered during the suite | 102 (16.5%) |
-| Executable source statements covered in `app/` and `api/` | 2,093 / 10,121 (20.68%; 21% rounded by Coverage.py) |
+| Function/method bodies entered during the suite | 105 (17.0%) |
+| Executable source statements covered in `app/` and `api/` | 2,233 / 10,121 (22.08%; 22% rounded by Coverage.py) |
 
 **Commands:** `py -3 -m pytest -v` and coverage run `py -3 -m coverage run --source=app,api ... -m pytest -q`. The single skip is the opt-in Supabase model-catalog integration test; it requires `RUN_SUPABASE_INTEGRATION=1` plus `TEST_SUPABASE_URL` and `TEST_SUPABASE_SERVICE_ROLE_KEY`. The test explicitly disables loading the normal `.env` file.
 
-The 100-function number is a Python profiler observation while pytest ran, not a claim that each function's branches or user-visible workflow passed. The statement coverage is low for a 617-function codebase. Static migration checks are not PostgreSQL execution tests.
+Function-body counts show whether at least one body line was reached; they do not prove branch completeness or successful user-visible workflows. Statement coverage remains limited for a 617-function codebase. Static migration checks are not PostgreSQL execution tests.
 
 ### Existing regression suite evidence
 
@@ -54,7 +54,7 @@ The 100-function number is a Python profiler observation while pytest ran, not a
 | Area | Verified locally | Not established |
 |---|---|---|
 | **Telegram commands/callbacks** | Registration is visible in handler setup. Unauthorized generic admin callback access is tested. Webhook success and uncaught-handler-failure persistence are regression-tested. | `/start`, `/help`, `/admin`, wallet/project/referral menus, all inline callbacks, pagination, text state, media/PDF/image uploads, edit/reply behavior, Telegram responses, and end-to-end user isolation were not driven through a Telegram staging bot. |
-| **Admin Mini App** | HMAC tests cover fresh allowlisted admin, tampered input, duplicate fields, non-admin ID, expired input, and future auth time. Action dispatch uses an allowlisted Python dispatcher. The provider-test action is mocked. | No actual Telegram Web App `initData`, browser session, frontend button/API action matrix, expired in-browser session, or Mini App upload workflow was exercised. |
+| **Admin Mini App** | HMAC tests cover fresh allowlisted admin, tampered input, duplicate fields, non-admin ID, expired input, and future auth time. Action dispatch uses an allowlisted Python dispatcher. Both `/admin` and the legacy `/login` path render the Mini App in local and Vercel handlers. | No actual Telegram Web App `initData`, browser session, frontend button/API action matrix, expired in-browser session, or Mini App upload workflow was exercised. |
 | **AI engine** | Mocked adapter success for all three providers; selected failure classification and key/model validation. SDK clients are now closed. | No real API key/model access, quota, Gemini failure mapping, all-provider timeout/invalid-model scenarios, switching config from Supabase, Amharic generation, repair attempt, calendar generation, CRM recommendations, or image generation E2E. |
 | **Marketing/publishing** | Publishing worker success/reconciliation mocks and SQL claim/recovery markers. Code review confirms approval checks before worker send and separate native scheduling code. | No draft→approval→schedule→publish→analytics run, private staging channel, Telegram send, duplicate-send concurrency, native scheduled message confirmation, or timezone comparison. Never publish to the real channel as a test. |
 | **Payments/wallet** | Mocked Check.et URL request checks forwarded amount, receipt URL, CBE receiver account, idempotency header, and DB recorder RPC. Timeout is retried and left for manual review. SQL source checks amount, currency, receiver, name, age and reference requirements. | No Check.et live receipt, image/PDF extraction, database credit, manual approve/reject, duplicate race, discount snapshot/expiry, wallet balance/ledger transaction, fixed charge, or quotation charge against staging Postgres. No live payment was made. |
@@ -63,7 +63,7 @@ The 100-function number is a Python profiler observation while pytest ran, not a
 | **CRM/workers** | Mocked follow-up success, retry/backoff and ambiguous-send handling. SQL has due-job leases and `SKIP LOCKED` claim patterns. | No Supabase disconnect, crash/timeout halfway through a real batch, two worker processes, expired lease recovery, queue age monitoring, cron delivery, or long-run memory use was measured. |
 | **Supabase/migrations** | 001–029 files exist in order; static inventory finds 48 tables and 97 SQL functions. Contract tests check `SECURITY DEFINER` functions for explicit `search_path` and public execute revocation. Reviewed transaction/claim design in payment, referral, project, publishing and queue SQL. | No migration was applied to disposable PostgreSQL, no actual schema/catalog comparison, function call, FK/trigger behavior, Vault lookup, RLS role test, index plan, cron invocation, rollback, or concurrent transaction test. |
 | **Security** | Admin allowlist and signed data helpers have unit tests; webhook and worker route source checks their configured shared secrets. Sensitive setting names were inspected without printing values; `.env` is ignored and not tracked. | No HTTP penetration test, live Telegram webhook secret validation, Supabase role impersonation, private file URL/access test, CRON endpoint request test, API key rotation, or fraud simulation. No broad claim of “no vulnerabilities” is warranted. |
-| **Performance** | Local suite completed in approximately 15–20 seconds depending on instrumentation. Request-scoped AI client resource leak was fixed. | No real Telegram/API latency, Mini App response, database query plan, memory, concurrent load, Vercel timeout, scheduler backlog, or cost/quota benchmark. |
+| **Performance** | Local mocked and contract suites complete successfully. Request-scoped AI client resource leak was fixed. | No real Telegram/API latency, Mini App response, database query plan, memory, concurrent load, Vercel timeout, scheduler backlog, or cost/quota benchmark. |
 
 ## Findings and fixes
 
@@ -77,6 +77,7 @@ The 100-function number is a Python profiler observation while pytest ran, not a
 | Medium operations | `app/ai/providers/*.py`, `app/ai/content_generator.py`, `app/marketing/calendar.py`, `app/crm/recommendations.py`, provider-test paths | SDK clients created per request should release their HTTP transports. | Request-scoped OpenAI/Gemini clients had no cleanup on success or error. | Added provider `aclose()` methods and cleanup calls in generation, revision, calendar, CRM and provider test flows. Cleanup errors are safely logged. | Provider adapter client-close test and Mini App provider-test mock pass. |
 | Medium security | `app/webadmin.py::INIT_DATA_MAX_AGE_SECONDS` | Signed Mini App admin data should have a short replay window. | Valid signed `initData` could be replayed for up to 24 hours. | Reduced max age to one hour; retained HMAC/allowlist/future-time checks. | Fresh, expired-boundary, too-old and future-time tests pass. |
 | Low defense-in-depth | Migration 028, `payment_receipt_image_claims` | Private receipt fingerprint data should be protected by RLS as well as grants. | Earlier migration revoked client-role privileges but did not enable RLS. | Migration 028 enables RLS, revokes public/client-role access and installs a service-role policy. | Static migration-contract test passes; deployed policy still needs staging verification. |
+| Medium availability | `api/index.py`, `app/webadmin.py` | Current and previously configured Mini App URLs should both open the admin screen. | The handler served `/admin` but returned 404 for the older `/login` URL. | Added `/login` as a backwards-compatible alias in Vercel and local handlers. | Focused route test passes for both handlers; the deployed public URL still needs verification. |
 | Low documentation | `docs/FUNCTION_RELATIONSHIP_MAP.md`, `docs/SYSTEM_TEST_REPORT.md`, `pytest.ini`, README | Inventory and QA instructions should describe the current code/tests. | Function inventory and test report lagged behind implementation; test categories/async scope were not declared. | Regenerated maps; documented markers and safe live-Supabase opt-in; refreshed execution report. | Map generator and full test suite run successfully. |
 
 ### Remaining production blockers
@@ -87,7 +88,7 @@ The 100-function number is a Python profiler observation while pytest ran, not a
 | **High integration evidence** | Telegram, wallet, projects, providers and scheduled workers | Critical customer workflows should be verified against isolated staging services. | Local tests are mocked or source-contract checks; no staging Telegram bot, Mini App, file channel, AI/provider request, top-up, payout, project delivery, or scheduled invocation was exercised. | Run an isolated staging checklist with test-only accounts, a private channel and non-settling payment evidence before processing real balances or publishing publicly. |
 | Medium security | `app/webadmin.py::INIT_DATA_MAX_AGE_SECONDS` | Admin auth data should have a suitably short replay lifetime. | Signed Telegram `initData` now expires after one hour, with HMAC, allowlist, expired-boundary and future-time checks covered locally. Browser refresh/reopen behavior was not tested in Telegram staging. | Verify the Mini App refresh/reopen flow on staging and retain the one-hour server-side limit. |
 | Low defense-in-depth | `migrations/028_serialize_telegram_user_updates.sql::payment_receipt_image_claims` | Sensitive/backend-only receipt fingerprint registry should have RLS enabled. | Migration 028 enables RLS and grants access only to `service_role`; actual deployed role behavior remains unverified. | Verify table policies and role privileges in staging after applying migration 028. |
-| Medium reliability evidence | Tests and integration setup | High-risk financial and customer workflows should have useful branch/integration coverage. | 102/617 function bodies are entered by local tests, and statement coverage is 20.68%; most Telegram callbacks/repositories have no direct or live integration coverage. | Expand isolated DB/Telegram E2E suite with no production credentials or side effects. |
+| Medium reliability evidence | Tests and integration setup | High-risk financial and customer workflows should have useful branch/integration coverage. | 105/617 function bodies are entered by local tests, and statement coverage is 22.08%; most Telegram callbacks/repositories have no direct or live integration coverage. | Expand isolated DB/Telegram E2E suite with no production credentials or side effects. |
 
 ## Database and worker review
 

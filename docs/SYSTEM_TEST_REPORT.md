@@ -4,15 +4,15 @@
 
 - **Date:** 2026-12-16
 - **Commands:** `py -3 -m pytest -v`, `py -3 -m compileall -q app api tests tools`, and `py -3 -m coverage run --source=app,api -m pytest -q`.
-- **Result:** **65 passed, 1 skipped** out of 66 collected test cases. Exit code 0.
+- **Result:** **66 passed, 1 skipped** out of 67 collected test cases. Exit code 0.
 - **Warnings:** four warnings: one local `requests` dependency compatibility warning and three python-telegram-bot `RetryAfter.retry_after` deprecation warnings. The pytest-asyncio fixture-scope warning was fixed by setting `asyncio_default_fixture_loop_scope = function`.
 - **Production safety:** no live Telegram, payment provider, AI provider, production Supabase project, or production financial record was accessed or changed.
 
 ## Inventory and exercised code
 
 - The generated source map indexes **658 definitions** (617 functions/methods and 41 classes) across 55 Python files containing definitions.
-- Coverage line evidence shows **102 of 617 function/method bodies entered by the tests (16.5%)**. This does not establish branch completeness or successful user workflows.
-- Coverage.py measured **2,093 of 10,121 executable source statements (20.68%)** across `app/` and `api/` (reported as 21% when rounded).
+- Coverage line evidence shows **105 of 617 function/method bodies entered by the tests (17.0%)**. This does not establish branch completeness or successful user workflows.
+- Coverage.py measured **2,233 of 10,121 executable source statements (22.08%)** across `app/` and `api/` (reported as 22% when rounded).
 - Mocked tests exercise successful OpenAI, DeepSeek, and Gemini adapter responses; selected provider failure classification; SDK client cleanup; content formatting and review; referral calculation and payout encryption helpers; publishing success and ambiguous-timeout reconciliation; CRM success, retry and uncertain delivery; admin allowlist checks; Telegram Web App signature validation; webhook persistence success/failure; Check.et request construction, timeout fallback and database recording contract; and selected project/referral repository RPC wiring.
 - Migration contract tests verify numbered migration files 001–029, selected publication/referral/project RPC markers, fixed project-price consistency, explicit `search_path` and public execute revocation for `SECURITY DEFINER` functions, migration-028 per-user lease/order and receipt-registry RLS clauses, and migration-029 retry/dead-letter clauses. These are source checks, not a PostgreSQL execution test.
 - `compileall` completed successfully for `app/`, `api/`, `tests/`, and `tools/`.
@@ -28,7 +28,7 @@
 | Area | Local evidence | Status |
 |---|---|---|
 | Telegram/webhook | Handler registration and admin guard checks; regression tests verify successful updates complete and uncaught callback errors remain retryable. Migrations 028–029 add per-user leases, ordered claims and bounded retries. | Partial; SQL migrations and concurrency/dead-letter behavior still need PostgreSQL/Telegram staging tests. No command/callback or upload E2E run. |
-| Admin Mini App | HMAC signature tests cover fresh admin, tampering, duplicate fields, non-admin, expired and future timestamps. The one-hour age boundary is tested. | Partial; HTTP route/UI actions and refresh/reopen behavior were not driven from Telegram. |
+| Admin Mini App | HMAC signature tests cover fresh admin, tampering, duplicate fields, non-admin, expired and future timestamps. Both `/admin` and legacy `/login` return Mini App HTML in local/Vercel handler tests. | Partial; public deployment, Telegram UI actions and refresh/reopen behavior were not driven from Telegram. |
 | AI providers | Mocked success for all three adapters, provider/model validation, selected failure classification and client cleanup. | Partial; model availability, failover, Amharic/calendar/CRM generation, real quotas and provider credentials unverified. |
 | Marketing/publishing | Worker tests cover successful send recording, approver revalidation and ambiguous timeout reconciliation. SQL contract confirms leasing/`SKIP LOCKED`. | Partial; no live channel post, native schedule, timezone delivery or duplicate race tested against Telegram. |
 | Payments/wallet | Mocked Check.et request and timeout/manual-review behavior; SQL source inspected for amount, receiver/name, currency, age and transaction-reference matching. | High impact but partial; no live database RPC, receipt image/PDF OCR, admin approval, discount transaction, concurrency/idempotency or wallet-balance integration test. |
@@ -48,6 +48,7 @@
 5. **Receipt fingerprint registry lacked explicit RLS.** Migration 028 enables RLS, revokes public/client-role access and grants a service-role policy. A source contract test passes; deployed grants/policies still need catalog verification.
 6. **Documentation and QA commands were stale/incomplete.** Source maps and migration counts were regenerated; pytest markers, safe dedicated-test-project instructions and current local evidence are documented.
 7. **A permanently failing webhook update could block that user's later messages.** Migration 029 dead-letters an update after eight failed claims, preserves the payload/error for review, and allows later user updates to proceed. The migration contract test passes; its database behavior still needs staging verification.
+8. **Older Mini App links could point to `/login`, which returned 404.** The local and Vercel handlers now serve the Mini App from `/login` as well as `/admin`; the route regression test passes. The deployed URL still needs a live check.
 
 ## Production readiness
 

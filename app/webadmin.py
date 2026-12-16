@@ -782,7 +782,7 @@ class MiniAppRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path = urlsplit(self.path).path
-        if path in {"/", "/admin", "/admin/"}:
+        if path in {"/", "/admin", "/admin/", "/login"}:
             nonce = secrets.token_urlsafe(18)
             body = _HTML.replace("__NONCE__", nonce).encode("utf-8")
             self._headers(HTTPStatus.OK, "text/html; charset=utf-8", body, nonce)

@@ -12,10 +12,36 @@ from app.config import Settings
 from app.referrals.service import ReferralService
 from app.telegram.handlers import _telegram_error_handler, register_handlers
 from app.telegram.webhook_runtime import SupabaseTelegramPersistence, process_webhook_update
-from app.webadmin import _dispatch_action
+from app.webadmin import MiniAppRequestHandler, _dispatch_action
 from telegram import Update
 
 pytestmark = pytest.mark.system_mock
+
+
+def test_legacy_login_url_serves_admin_mini_app_in_local_and_vercel_handlers() -> None:
+    from http import HTTPStatus
+    from api.index import handler as VercelHandler
+
+    local_request = MiniAppRequestHandler.__new__(MiniAppRequestHandler)
+    local_request.path = "/login"
+    local_response: dict[str, Any] = {}
+    local_request._headers = lambda status, content_type, body, nonce=None: local_response.update(
+        status=status, content_type=content_type, body=body
+    )
+    local_request.do_GET()
+
+    vercel_request = VercelHandler.__new__(VercelHandler)
+    vercel_request.path = "/api?path=/login"
+    vercel_response: dict[str, Any] = {}
+    vercel_request._respond = lambda status, content_type, body, **kwargs: vercel_response.update(
+        status=status, content_type=content_type, body=body
+    )
+    vercel_request.do_GET()
+
+    for response in (local_response, vercel_response):
+        assert response["status"] == HTTPStatus.OK
+        assert response["content_type"].startswith("text/html")
+        assert b"<!doctype html>" in response["body"].lower()
 
 
 class _Query:
