@@ -224,6 +224,7 @@ async def _show_customer_dashboard(update: Update, context: ContextTypes.DEFAULT
         keyboard_rows.append(navigation)
     keyboard_rows.extend([
         [_button("📈 Referral History", "ref:history:0"), _button("🎁 Reward History", "ref:rewards:0")],
+        [_button("🏆 Top 5 Leaderboard", "ref:leaderboard")],
         [_button("💸 Request Withdrawal", "ref:withdraw-menu")],
         [_button("📜 Referral Rules", "ref:rules")],
         [_button("🏠 Main Dashboard", "user:main")],
@@ -242,14 +243,17 @@ async def _show_history(update: Update, context: ContextTypes.DEFAULT_TYPE, page
     if not rows:
         lines.append("No records on this page.")
     for row in rows:
+        referred_name = escape(str(row.get("referred_name") or ""))
         if rewards:
+            person = f" · 👤 {referred_name}" if referred_name else ""
             lines.append(
-                f"{escape(str(row.get('transaction_type')))} · {escape(str(row.get('amount')))} {escape(str(row.get('currency')))} · "
+                f"{escape(str(row.get('transaction_type')))}{person} · {escape(str(row.get('amount')))} {escape(str(row.get('currency')))} · "
                 f"{escape(str(row.get('balance_bucket')))} · {escape(str(row.get('created_at',''))[:16])}"
             )
         else:
             lines.append(
-                f"Referral · {escape(str(row.get('qualification_status')))} · {escape(str(row.get('attributed_at',''))[:16])}"
+                f"👤 {referred_name or 'Telegram user'} · {escape(str(row.get('qualification_status')))} · "
+                f"{escape(str(row.get('attributed_at',''))[:16])}"
             )
     buttons: list[list[InlineKeyboardButton]] = []
     prefix = "ref:rewards" if rewards else "ref:history"
@@ -258,6 +262,32 @@ async def _show_history(update: Update, context: ContextTypes.DEFAULT_TYPE, page
         buttons.append(navigation)
     buttons.append([_button("💎 Referral Dashboard", "ref:home")])
     await _show(update, "\n".join(lines), InlineKeyboardMarkup(buttons))
+
+
+async def _show_leaderboard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    if not user:
+        return
+    service = _services(context)["referrals"]
+    rows = await service.top_referrers(5)
+    lines = [
+        "<b>🏆 TOP 5 REFERRERS</b>",
+        "<i>Ranked by verified Birr commission earned.</i>",
+    ]
+    if not rows:
+        lines.append("No verified referral earnings yet.")
+    for index, row in enumerate(rows, start=1):
+        name = escape(str(row.get("display_name") or "Telegram user"))
+        username = str(row.get("telegram_username") or "").strip().lstrip("@")
+        if username and name != f"@{username}":
+            name += f" (@{escape(username)})"
+        count = int(row.get("successful_referrals") or 0)
+        earnings = Decimal(str(row.get("earnings") or 0))
+        lines.append(f"\n<b>{index}.</b> {name} · {count} successful referrals · {earnings:,.2f} ETB")
+    await _show(update, "\n".join(lines), InlineKeyboardMarkup([
+        [_button("↻ Refresh", "ref:leaderboard")],
+        [_button("💎 Referral Dashboard", "ref:home")],
+    ]))
 
 
 async def _withdrawal_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -910,6 +940,8 @@ async def referral_customer_callback(update: Update, context: ContextTypes.DEFAU
             await _show_history(update, context, int(data.split(":", 2)[2]))
         elif data.startswith("ref:rewards:"):
             await _show_history(update, context, int(data.split(":", 2)[2]), rewards=True)
+        elif data == "ref:leaderboard":
+            await _show_leaderboard(update, context)
         elif data == "ref:withdraw-menu":
             await _withdrawal_menu(update, context)
         elif data.startswith("ref:withdraw:"):

@@ -54,6 +54,19 @@ class ReferralLifecycleWorker:
                 logger.info("Top-up referral notification could not be sent", extra={
                     "error_type": type(exc).__name__,
                 })
+        project_jobs = await self.service.process_project_coin_commission_jobs()
+        for job in project_jobs:
+            if job.get("outcome") == "RETRY":
+                logger.warning("Project coin referral commission will retry", extra={
+                    "project_id": str(job.get("academic_project_id") or ""),
+                })
+                continue
+            try:
+                await self.service.notify_project_coin_payment_reward(job.get("commission_result"))
+            except Exception as exc:
+                logger.info("Project coin referral notification could not be sent", extra={
+                    "error_type": type(exc).__name__,
+                })
         events = await self.service.campaign_lifecycle()
         self.last_error = None
         for event in events:

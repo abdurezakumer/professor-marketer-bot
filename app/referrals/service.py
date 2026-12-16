@@ -251,12 +251,13 @@ class ReferralService:
         ids = [row["id"] for row in participants]
         if not ids:
             return []
-        return result_rows(await self.db.execute(
+        rows = result_rows(await self.db.execute(
             self.db.client.table("referral_attributions").select(
-                "campaign_id,attributed_at,qualification_status,qualified_at,risk_status"
+                "id,campaign_id,referred_telegram_user_id,attributed_at,qualification_status,qualified_at,risk_status"
             ).in_("participant_id", ids).order("attributed_at", desc=True)
             .range(max(0, page) * page_size, max(0, page) * page_size + page_size - 1)
         ))
+        return await self._attach_referred_names(rows)
 
     async def reward_history(self, telegram_user_id: int, page: int = 0, page_size: int = 8) -> list[dict[str, Any]]:
         participants = result_rows(await self.db.execute(
@@ -265,11 +266,60 @@ class ReferralService:
         ids = [row["id"] for row in participants]
         if not ids:
             return []
-        return result_rows(await self.db.execute(
-            self.db.client.table("reward_ledger").select("transaction_type,amount,currency,balance_bucket,reason,created_at")
+        rows = result_rows(await self.db.execute(
+            self.db.client.table("reward_ledger").select(
+                "reward_id,transaction_type,amount,currency,balance_bucket,reason,created_at"
+            )
             .in_("participant_id", ids).order("created_at", desc=True)
             .range(max(0, page) * page_size, max(0, page) * page_size + page_size - 1)
         ))
+        reward_ids = [str(row["reward_id"]) for row in rows if row.get("reward_id")]
+        if not reward_ids:
+            return rows
+        reward_rows = result_rows(await self.db.execute(
+            self.db.client.table("referral_rewards")
+            .select("id,referred_telegram_user_id")
+            .in_("id", reward_ids)
+        ))
+        by_reward = {str(row["id"]): row for row in reward_rows}
+        for row in rows:
+            reward = by_reward.get(str(row.get("reward_id") or ""))
+            if reward:
+                row["referred_telegram_user_id"] = reward.get("referred_telegram_user_id")
+        return await self._attach_referred_names(rows)
+
+    async def _attach_referred_names(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        user_ids = sorted({
+            int(row["referred_telegram_user_id"])
+            for row in rows
+            if row.get("referred_telegram_user_id") is not None
+        })
+        if not user_ids:
+            return rows
+        customers = result_rows(await self.db.execute(
+            self.db.client.table("crm_customers")
+            .select("telegram_user_id,telegram_username,display_name")
+            .in_("telegram_user_id", user_ids)
+        ))
+        by_user = {int(row["telegram_user_id"]): row for row in customers}
+        for row in rows:
+            referred_id = row.get("referred_telegram_user_id")
+            if referred_id is None:
+                continue
+            customer = by_user.get(int(referred_id), {})
+            name = str(customer.get("display_name") or "").strip()
+            username = str(customer.get("telegram_username") or "").strip().lstrip("@")
+            if not name or name == "Telegram customer":
+                name = f"@{username}" if username else "Telegram user"
+            row["referred_name"] = name
+            row["referred_username"] = f"@{username}" if username else None
+        return rows
+
+    async def top_referrers(self, limit: int = 5) -> list[dict[str, Any]]:
+        response = await self.db.rpc("referral_top_referrers", {
+            "p_limit": max(1, min(int(limit), 5)),
+        })
+        return result_rows(response)
 
     async def request_withdrawal(
         self, participant_id: UUID, telegram_user_id: int, amount: Decimal, currency: str, payout_method: str, payout_details: str,
@@ -473,6 +523,14 @@ class ReferralService:
             "p_limit": max(1, min(int(limit), 100)),
         }))
 
+    async def process_project_coin_commission_jobs(self, limit: int = 20) -> list[dict[str, Any]]:
+        return result_rows(await self.db.rpc("process_academic_project_coin_commission_jobs", {
+            "p_limit": max(1, min(int(limit), 100)),
+        }))
+
+    async def notify_project_coin_payment_reward(self, commission_result: dict[str, Any] | None) -> None:
+        await self._notify_payment_reward(commission_result or {})
+
     async def review_academic_project_payment_receipt(
         self, project_id: UUID, admin_id: int, decision: str, note: str | None = None,
     ) -> dict[str, Any]:
@@ -502,7 +560,7 @@ class ReferralService:
         if referrer_id and outcome == "AVAILABLE":
             await self._notify(referrer_id, f"A referred customer completed a verified payment. You earned {reward_text} in Birr commission; it is available in your referral dashboard.")
         elif referrer_id and outcome == "PENDING_APPROVAL":
-            await self._notify(referrer_id, f"A referred customer completed a payment. Your {reward_text} Birr commission is awaiting review.")
+            await self._notify(referrer_id, f"A referred customer completed a payment. Your {reward_text} Birr commission is awaiting administrator approval.")
             for admin_id in self.config.admin_ids:
                 await self._notify(admin_id, f"Referral reward {reward_text} is awaiting administrator approval. Reward ID: {result.get('reward_id')}.")
         elif referrer_id and outcome == "PENDING_VALIDATION":

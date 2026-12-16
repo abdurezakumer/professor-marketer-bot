@@ -132,6 +132,15 @@ def _fixed_coin_cost(service_type: str, etb_per_coin: Decimal | None) -> Decimal
     return (fixed_etb / etb_per_coin * 100).to_integral_value(rounding=ROUND_CEILING) / Decimal("100")
 
 
+def _quoted_coin_cost(amount_etb: Decimal | str | int | float, etb_per_coin: Decimal | None) -> Decimal | None:
+    if etb_per_coin is None or etb_per_coin <= 0:
+        return None
+    amount = Decimal(str(amount_etb))
+    if amount <= 0:
+        return None
+    return (amount / etb_per_coin * 100).to_integral_value(rounding=ROUND_CEILING) / Decimal("100")
+
+
 def _has_customer_instructions(project: dict[str, Any], files: list[dict[str, Any]]) -> bool:
     return bool(str(project.get("instructions") or "").strip()) or any(
         file.get("category") == "CUSTOMER_INSTRUCTIONS" for file in files
@@ -486,6 +495,11 @@ def _project_dashboard_keyboard(
             if project.get("payment_receipt_status") == "PENDING":
                 rows.append([_button("🕓 Receipt pending admin review", "project:noop")])
             else:
+                if project.get("quoted_amount") is not None:
+                    coin_cost = _quoted_coin_cost(project["quoted_amount"], etb_per_coin)
+                    if coin_cost is not None:
+                        rows.append([_button(f"🪙 Pay {coin_cost:.2f} system coins", f"project:payment:coins:{project_id}")])
+                        rows.append([_button("➕ Top Up Coins", "wallet:home")])
                 rows.append([_button("📷 Upload payment receipt", f"project:payment:upload:{project_id}")])
         if project.get("status") in {"DELIVERED", "COMPLETED"}:
             rows.extend([list(row) for row in _delivery_keyboard(
@@ -565,7 +579,7 @@ async def _show_project_dashboard(
             paid_coins = project.get("paid_system_coins")
             if paid_coins is not None:
                 lines.append(
-                    f"Fixed price paid: {Decimal(str(project['quoted_amount'])):,.0f} ETB · "
+                    f"Project price paid: {Decimal(str(project['quoted_amount'])):,.2f} ETB · "
                     f"{Decimal(str(paid_coins)):.2f} system coins deducted"
                 )
                 try:
@@ -580,6 +594,15 @@ async def _show_project_dashboard(
                 lines.append(f"Payment receipt: {escape(receipt_status.replace('_', ' ').title())}")
                 if project.get("payment_receipt_note"):
                     lines.append(f"Admin note: {escape(str(project['payment_receipt_note'])[:300])}")
+                if receipt_status != "PENDING":
+                    coin_cost = _quoted_coin_cost(project["quoted_amount"], config.system_coin_topup_rate)
+                    if coin_cost is not None:
+                        lines.append(f"You can pay this quotation from your wallet: <b>{coin_cost:.2f} system coins</b>.")
+                        try:
+                            balance = await _services(context)["wallet"].balance(int(project["telegram_user_id"]))
+                            lines.append(f"Wallet balance: {balance:.2f} system coins.")
+                        except Exception as exc:
+                            logger.info("Project dashboard could not load system coin balance", extra={"error_type": type(exc).__name__})
     if notice:
         lines.insert(0, f"✅ {escape(notice)}")
     rating = None
@@ -728,7 +751,7 @@ def _detail_text(project: dict[str, Any], files: list[dict[str, Any]]) -> str:
         paid_coins = project.get("paid_system_coins")
         if paid_coins is not None:
             lines.append(
-                f"Fixed price paid: {Decimal(str(project['quoted_amount'])):,.0f} ETB · "
+                f"Project price paid: {Decimal(str(project['quoted_amount'])):,.2f} ETB · "
                 f"{Decimal(str(paid_coins)):.2f} system coins deducted"
             )
         else:
@@ -766,6 +789,72 @@ async def _notify_customer(context: ContextTypes.DEFAULT_TYPE, project: dict[str
         )
     except TelegramError as exc:
         logger.info("Academic project update could not reach its customer", extra={"error_type": type(exc).__name__})
+
+
+async def _pay_quoted_project_from_wallet(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    project: dict[str, Any],
+    telegram_user_id: int,
+) -> None:
+    config = _services(context)["config"]
+    project_id = str(project["id"])
+    result = await _repo(context).pay_quoted_project_with_coins(
+        project_id,
+        telegram_user_id,
+        config.system_coin_topup_rate,
+        config.max_referral_reward_percentage,
+        config.referral_risk_review_enabled,
+    )
+    outcome = str(result.get("outcome") or "")
+    saved_project = result.get("project") if isinstance(result.get("project"), dict) else project
+    if outcome == "PAID":
+        try:
+            jobs = await _services(context)["referrals"].process_project_coin_commission_jobs()
+            for job in jobs:
+                if job.get("outcome") != "RETRY":
+                    await _services(context)["referrals"].notify_project_coin_payment_reward(job.get("commission_result"))
+        except Exception as exc:
+            logger.warning("Project payment succeeded; referral commission remains queued", extra={"error_type": type(exc).__name__})
+        await _notify_admins(
+            context,
+            f"Customer accepted and paid the quotation for <code>{escape(str(saved_project.get('project_code') or ''))}</code> with system coins. It is ready for assignment.",
+            InlineKeyboardMarkup([[_button("Open Project", f"project:admin:open:{project_id}")]]),
+        )
+        coins = Decimal(str(result.get("system_coins_spent") or saved_project.get("paid_system_coins") or 0))
+        amount = Decimal(str(saved_project.get("quoted_amount") or 0))
+        await _show_project_dashboard(
+            update, context, saved_project,
+            notice=f"Quotation accepted. {amount:,.2f} ETB was paid with {coins:.2f} system coins.",
+        )
+        return
+    if outcome == "INSUFFICIENT_BALANCE":
+        if result.get("quote_accepted"):
+            await _notify_admins(
+                context,
+                f"Customer accepted the quotation for <code>{escape(str(saved_project.get('project_code') or ''))}</code> and is arranging payment.",
+                InlineKeyboardMarkup([[_button("Open Project", f"project:admin:open:{project_id}")]]),
+            )
+        required = Decimal(str(result.get("required_coins") or 0))
+        balance = Decimal(str(result.get("balance") or 0))
+        await _show_project_dashboard(
+            update, context, saved_project,
+            notice=f"Quotation accepted. It needs {required:.2f} coins; your balance is {balance:.2f}. No coins were deducted.",
+        )
+        return
+    if outcome == "RECEIPT_PENDING":
+        await _show_project_dashboard(update, context, saved_project, notice="Your payment receipt is already waiting for review.")
+        return
+    if outcome == "ALREADY_PAID":
+        await _show_project_dashboard(update, context, saved_project, notice="This project payment is already complete.")
+        return
+    if outcome == "UNSUPPORTED_QUOTATION":
+        await _show_project_dashboard(update, context, saved_project, notice="This quotation cannot be paid from the coin wallet. Please upload a receipt.")
+        return
+    if outcome == "INVALID_STATUS":
+        await _show_project_dashboard(update, context, saved_project, notice="This quotation is no longer awaiting payment.")
+        return
+    raise RuntimeError(f"Quoted project payment failed: {outcome or 'unknown'}")
 
 
 async def _send_project_offer(context: ContextTypes.DEFAULT_TYPE, staff_id: int, project: dict[str, Any]) -> bool:
@@ -1223,6 +1312,7 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         or data.startswith("project:admin:payreject:")
         or data.startswith("project:admin:payreceipt:")
         or data.startswith("project:payment:upload:")
+        or data.startswith("project:payment:coins:")
         or data.startswith("project:quote:accept:")
         or data.startswith("project:quote:decline:")
     ):
@@ -1237,6 +1327,17 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     context.user_data.pop("wallet_pending", None)
     try:
         if data == "project:noop":
+            return
+        if data.startswith("project:payment:coins:"):
+            if admin:
+                return
+            project_id = _parse_project_id(parts[3])
+            project = await _repo(context).get_for_user(project_id, user.id)
+            if (not project or project.get("status") != "AWAITING_PAYMENT"
+                    or project.get("quoted_amount") is None):
+                await _show(update, context, "This project is not waiting for a quotation payment.", InlineKeyboardMarkup([[_button("My Projects", "project:list")]]))
+                return
+            await _pay_quoted_project_from_wallet(update, context, project, user.id)
             return
         if data.startswith("project:payment:upload:"):
             if admin:
@@ -2041,12 +2142,8 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             if not project or project.get("status") != "QUOTED":
                 return
             if action == "accept":
-                project = await _repo(context).update_admin(project_id, {"status": "AWAITING_PAYMENT"}, user.id, "QUOTE_ACCEPTED")
-                if project:
-                    await _notify_admins(context,
-                        f"Customer accepted the quotation for <code>{escape(project['project_code'])}</code>. They must upload a receipt image for manual review.",
-                        InlineKeyboardMarkup([[_button("Open Project", f"project:admin:open:{project_id}")]]))
-                    await _notify_customer(context, project, "Thanks. The quotation was accepted. Upload a payment receipt image so an administrator can review it.")
+                await _pay_quoted_project_from_wallet(update, context, project, user.id)
+                return
             else:
                 project = await _repo(context).update_admin(project_id, {"status": "CANCELLED"}, user.id, "QUOTE_DECLINED")
                 if project:

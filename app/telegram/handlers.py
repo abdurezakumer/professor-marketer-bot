@@ -4,12 +4,14 @@ import asyncio
 import calendar as month_calendar
 import logging
 import json
+import threading
+import time
 from datetime import date, datetime, time, timezone
 from decimal import Decimal, InvalidOperation
 from html import escape
 from typing import Any
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, WebAppInfo
@@ -29,6 +31,8 @@ from app.referrals.attribution import parse_referral_start_parameter
 from app.security import require_admin
 
 logger = logging.getLogger(__name__)
+_ERROR_ALERT_LOCK = threading.Lock()
+_ERROR_ALERT_LAST_SENT: dict[str, float] = {}
 
 PROVIDERS = {"gemini": "Google Gemini", "openai": "OpenAI", "deepseek": "DeepSeek"}
 CATEGORIES = {
@@ -79,6 +83,76 @@ async def _present(update: Update, text: str, keyboard: InlineKeyboardMarkup | N
             logger.info("Unable to edit Telegram dashboard message", extra={"error_type": type(exc).__name__})
     elif update.effective_message:
         await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode=parse_mode, disable_web_page_preview=True)
+
+
+def _claim_error_alert(error_type: str, route: str, *, cooldown_seconds: int = 300) -> bool:
+    now = time.monotonic()
+    key = f"{error_type}:{route}"
+    with _ERROR_ALERT_LOCK:
+        if now - _ERROR_ALERT_LAST_SENT.get(key, 0.0) < cooldown_seconds:
+            return False
+        _ERROR_ALERT_LAST_SENT[key] = now
+        stale = [item for item, sent_at in _ERROR_ALERT_LAST_SENT.items() if now - sent_at > cooldown_seconds * 4]
+        for item in stale:
+            _ERROR_ALERT_LAST_SENT.pop(item, None)
+        return True
+
+
+async def _telegram_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Log uncaught update failures, provide a safe user response, and alert admins with cooldown."""
+    error = context.error
+    error_type = type(error).__name__ if error else "UnknownError"
+    update_id = getattr(update, "update_id", None)
+    user = getattr(update, "effective_user", None)
+    callback = getattr(update, "callback_query", None)
+    callback_data = getattr(callback, "data", "") if callback else ""
+    route = str(callback_data).split(":", 1)[0][:32] if callback_data else "message"
+    error_ref = uuid4().hex[:10].upper()
+    log_context = {
+        "error_ref": error_ref,
+        "error_type": error_type,
+        "telegram_update_id": update_id if isinstance(update_id, int) else None,
+        "telegram_user_id": getattr(user, "id", None),
+        "route": route,
+    }
+    if error:
+        logger.error(
+            "Unhandled Telegram update exception",
+            extra=log_context,
+            exc_info=(type(error), error, error.__traceback__),
+        )
+    else:
+        logger.error("Telegram error handler received an update without an exception", extra=log_context)
+
+    services = context.application.bot_data.get("services", {})
+    config = services.get("config") if isinstance(services, dict) else None
+    if config and _claim_error_alert(error_type, route):
+        for admin_id in config.admin_ids:
+            try:
+                await context.bot.send_message(
+                    chat_id=admin_id,
+                    text=f"⚠️ Bot action error · <code>{error_ref}</code>\nArea: {escape(route)} · Error: {escape(error_type)}\nSee application logs for the traceback.",
+                    parse_mode="HTML",
+                )
+            except TelegramError:
+                logger.warning("Administrator could not be notified about an update failure", extra={"error_ref": error_ref})
+
+    if isinstance(update, Update) and update.effective_chat and update.effective_chat.type == "private":
+        try:
+            if update.callback_query:
+                try:
+                    await update.callback_query.answer(f"Action failed ({error_ref}). Please try again.", show_alert=True)
+                except TelegramError:
+                    await context.bot.send_message(
+                        chat_id=update.effective_chat.id,
+                        text=f"Sorry, that action did not finish. Please try again. Support reference: {error_ref}",
+                    )
+            elif update.effective_message:
+                await update.effective_message.reply_text(
+                    f"Sorry, that action did not finish. Please try again. Support reference: {error_ref}"
+                )
+        except TelegramError:
+            logger.info("Could not show the Telegram update error to its user", extra={"error_ref": error_ref})
 
 
 def _button(text: str, data: str) -> InlineKeyboardButton:
@@ -1820,6 +1894,7 @@ async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 
 def register_handlers(application: Application) -> None:
+    application.add_error_handler(_telegram_error_handler)
     application.add_handler(TypeHandler(Update, load_user_language), group=-2)
     application.add_handler(TypeHandler(Update, required_channel_gate), group=-1)
     application.add_handler(CommandHandler("start", start_command))

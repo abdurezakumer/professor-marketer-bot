@@ -65,6 +65,8 @@ class GenerationRequest(BaseModel):
 
 
 class ModelSpec(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
     provider_key: Literal["gemini", "openai", "deepseek"]
     model_id: str
     display_name: str
@@ -78,6 +80,8 @@ class ModelSpec(BaseModel):
 
 
 class NormalizedAIResponse(BaseModel):
+    model_config = ConfigDict(protected_namespaces=())
+
     provider: str
     model_id: str
     text: str

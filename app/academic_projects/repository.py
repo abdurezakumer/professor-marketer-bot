@@ -190,6 +190,22 @@ class AcademicProjectRepository:
             "p_risk_review_enabled": risk_review_enabled,
         })) or {"outcome": "NOT_FOUND"}
 
+    async def pay_quoted_project_with_coins(
+        self,
+        project_id: str,
+        telegram_user_id: int,
+        etb_per_coin: Decimal,
+        max_reward_percentage: Decimal | float,
+        risk_review_enabled: bool,
+    ) -> dict[str, Any]:
+        return result_one(await self.db.rpc("academic_project_pay_quoted_coins", {
+            "p_project": project_id,
+            "p_telegram_user_id": telegram_user_id,
+            "p_etb_per_coin": str(etb_per_coin),
+            "p_max_reward_percentage": str(max_reward_percentage),
+            "p_risk_review_enabled": risk_review_enabled,
+        })) or {"outcome": "NOT_FOUND"}
+
     async def submit_payment_receipt(
         self, project_id: str, telegram_user_id: int, receipt_file_id: str, fingerprint: str,
         storage_channel_id: int, storage_message_id: int,
