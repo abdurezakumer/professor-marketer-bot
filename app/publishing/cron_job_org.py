@@ -13,7 +13,7 @@ JOB_TITLE = "Professor Marketer Bot · Vercel Worker"
 
 
 def _worker_url(config: Settings) -> str:
-    configured = config.telegram_webapp_url.strip()
+    configured = config.admin_mini_app_url.strip()
     parsed = urlsplit(configured)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError("Set TELEGRAM_WEBAPP_URL to the public HTTPS Vercel app before configuring cron-job.org.")

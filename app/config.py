@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from decimal import Decimal, InvalidOperation
 from typing import Literal
@@ -121,6 +122,28 @@ class Settings(BaseSettings):
             if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
                 raise ValueError("TELEGRAM_WEBAPP_URL must be an HTTPS URL without embedded credentials.")
         return value
+
+    @property
+    def admin_mini_app_url(self) -> str:
+        """Use this Vercel project's stable production host when running there."""
+        host = (
+            os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip()
+            or os.getenv("VERCEL_URL", "").strip()
+        )
+        if host:
+            candidate = host if "://" in host else f"https://{host}"
+            parsed = urlsplit(candidate)
+            if (
+                parsed.scheme == "https"
+                and parsed.hostname
+                and not parsed.username
+                and not parsed.password
+                and parsed.path in {"", "/"}
+                and not parsed.query
+                and not parsed.fragment
+            ):
+                return f"https://{parsed.netloc}/admin"
+        return self.telegram_webapp_url
 
     @field_validator("telegram_webhook_url")
     @classmethod

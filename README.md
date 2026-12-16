@@ -70,13 +70,13 @@ TELEGRAM_WEBHOOK_URL=https://your-project.vercel.app/api/telegram/webhook
 TELEGRAM_WEBHOOK_SECRET=...
 CRON_SECRET=...
 CRON_JOB_ORG_API_KEY=...
-TELEGRAM_WEBAPP_URL=https://your-project.vercel.app/admin
+TELEGRAM_WEBAPP_URL=https://your-project.vercel.app/admin # local/non-Vercel fallback; Vercel host is auto-detected
 DEMO_MODE=false
 ENABLE_LOCAL_ADMIN_SERVER=false
 DEFAULT_TIMEZONE=Africa/Addis_Ababa
 ```
 
-Set `SYSTEM_COIN_TOPUP_ETB_PER_COIN` to the real wallet conversion rate; `1` means 1 ETB per system coin. Fixed project charges use this same rate. Add the Check.et API key from its business dashboard as `CHECK_ET_API_KEY` in Vercel and local `.env` to enable automatic top-up verification. Set `SYSTEM_COIN_TOPUP_RECEIVER_ACCOUNT` and `SYSTEM_COIN_TOPUP_TELEBIRR_RECEIVER_ACCOUNT` to the actual destinations; the bot shows the selected provider's account to the payer. The required receiver name is fixed as `Abedurazak Umer Imam`; Check.et results that do not match it go to admin review.
+Set `SYSTEM_COIN_TOPUP_ETB_PER_COIN` to the real wallet conversion rate; `1` means 1 ETB per system coin. Fixed project charges use this same rate. Add the Check.et API key from its business dashboard as `CHECK_ET_API_KEY` in Vercel and local `.env` to enable automatic top-up verification. Set `SYSTEM_COIN_TOPUP_RECEIVER_ACCOUNT` and `SYSTEM_COIN_TOPUP_TELEBIRR_RECEIVER_ACCOUNT` to the actual destinations; the bot shows the selected provider's account to the payer. The required receiver name is fixed as `Abedurazak Umer Imam`; Check.et results that do not match it go to admin review. On Vercel, the admin Mini App link is built from `VERCEL_PROJECT_PRODUCTION_URL`; the configured `TELEGRAM_WEBAPP_URL` is a fallback for local/non-Vercel runs. After deploying, send `/admin` again to get a fresh button because Telegram keeps the URL on already-sent buttons.
 
 Use the exact Supabase project's URL and its service-role key. Keep service-role, Telegram, AI, webhook, and cron secrets in Vercel/Supabase secret storage only. Add the bot as an administrator of the private project storage channel so it can store uploads and retrieve them on request. Set optional membership variables as needed. The included `vercel.json` places the Python function in `lhr1` and allows up to 60 seconds for each request.
 

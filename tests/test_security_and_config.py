@@ -9,7 +9,7 @@ import pytest
 
 from app.config import Settings
 from app.security import is_admin_update, require_admin
-from app.telegram.handlers import callback_handler
+from app.telegram.handlers import _admin_dashboard_keyboard, callback_handler
 from app.webadmin import validate_init_data
 
 pytestmark = pytest.mark.security
@@ -57,6 +57,30 @@ def test_startup_requires_core_secrets_but_provider_keys_are_optional() -> None:
     )
     settings.validate_startup()
     assert not settings.provider_configured("gemini")
+
+
+def test_admin_mini_app_url_uses_stable_vercel_production_domain(monkeypatch) -> None:
+    monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "professor-marketer.example")
+    monkeypatch.setenv("VERCEL_URL", "preview-abc.vercel.app")
+    settings = Settings(
+        telegram_webapp_url="https://old-project.example/login",
+        _env_file=None,
+    )
+
+    assert settings.admin_mini_app_url == "https://professor-marketer.example/admin"
+    keyboard = _admin_dashboard_keyboard(settings)
+    assert keyboard.inline_keyboard[0][0].web_app.url == "https://professor-marketer.example/admin"
+
+
+def test_admin_mini_app_url_falls_back_to_config_outside_vercel(monkeypatch) -> None:
+    monkeypatch.delenv("VERCEL_PROJECT_PRODUCTION_URL", raising=False)
+    monkeypatch.delenv("VERCEL_URL", raising=False)
+    settings = Settings(
+        telegram_webapp_url="https://public.example/login",
+        _env_file=None,
+    )
+
+    assert settings.admin_mini_app_url == "https://public.example/login"
 
 
 def test_invalid_admin_id_is_rejected() -> None:

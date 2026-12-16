@@ -55,7 +55,7 @@ async def post_init(application: Application) -> None:
         web_server, web_thread = start_admin_server(services["config"], services)
         services["web_server"] = web_server
         services["web_thread"] = web_thread
-    if not services["config"].telegram_webapp_url:
+    if not services["config"].admin_mini_app_url:
         logger.warning("Telegram Admin Mini App button disabled until TELEGRAM_WEBAPP_URL is set to a public HTTPS URL")
     async def send_referral_notification(telegram_user_id: int, message: str) -> None:
         await application.bot.send_message(chat_id=telegram_user_id, text=message)

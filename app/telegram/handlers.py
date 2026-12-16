@@ -187,8 +187,8 @@ def _main_keyboard() -> InlineKeyboardMarkup:
 
 def _admin_dashboard_keyboard(config: Any) -> InlineKeyboardMarkup:
     rows = [list(row) for row in _main_keyboard().inline_keyboard]
-    if config.telegram_webapp_url:
-        rows.insert(0, [InlineKeyboardButton("🌐 Open Admin Mini App", web_app=WebAppInfo(url=config.telegram_webapp_url))])
+    if config.admin_mini_app_url:
+        rows.insert(0, [InlineKeyboardButton("🌐 Open Admin Mini App", web_app=WebAppInfo(url=config.admin_mini_app_url))])
     return InlineKeyboardMarkup(rows)
 
 
@@ -385,7 +385,7 @@ async def _complete_start(update: Update, context: ContextTypes.DEFAULT_TYPE, st
             "<b>🧭 Choose a workspace</b>\n"
             "Manage content, projects, referrals, customers, and system settings."
         )
-        if not config.telegram_webapp_url:
+        if not config.admin_mini_app_url:
             dashboard_text += "\n\n<i>🌐 Admin Mini App is unavailable until its public HTTPS URL is configured.</i>"
         await _present_start_dashboard(update, context, dashboard_text, _admin_dashboard_keyboard(config))
     elif chat and chat.type == "private":
@@ -757,7 +757,7 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "<b>🧭 Select a department</b>\n"
         "Content · campaigns · customers · projects · system"
     )
-    if not config.telegram_webapp_url:
+    if not config.admin_mini_app_url:
         message += "\n\n<i>🌐 Admin Mini App is unavailable until its public HTTPS URL is configured.</i>"
     await _present(update, message, _admin_dashboard_keyboard(config))
 
