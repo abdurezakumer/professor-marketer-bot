@@ -101,7 +101,7 @@ async def _send_full_terms(update: Update, label: str, terms: str) -> None:
 
 def _display_campaign_reward(campaign: dict[str, Any]) -> str:
     if campaign.get("system_campaign_key") == "service_commission_1y":
-        return f"{escape(str(campaign.get('reward_percentage')))}% of each verified service payment for 1 year after referral"
+        return f"{escape(str(campaign.get('reward_percentage')))}% Birr commission from verified coin top-ups and service payments for 1 year"
     if campaign.get("reward_type") == "PERCENTAGE":
         return f"{escape(str(campaign.get('reward_percentage')))}% of verified qualifying payment"
     return f"{escape(str(campaign.get('reward_amount')))} {escape(str(campaign.get('currency')))} per qualifying customer"
@@ -192,7 +192,7 @@ async def _show_customer_dashboard(update: Update, context: ContextTypes.DEFAULT
     keyboard_rows: list[list[InlineKeyboardButton]] = []
     blocks = [
         f"<b>💎 REFERRAL CLUB · PAGE {page + 1}</b>",
-        "<i>Your link is always ready · eligible verified service payments can earn commission for 365 days.</i>",
+        "<i>Verified coin top-ups and eligible service payments from your referrals can earn Birr commission for 365 days.</i>",
     ]
     for row in joined_page:
         campaign_name = row.get("campaign_name") or "Referral campaign"
@@ -264,10 +264,18 @@ async def _withdrawal_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     user = update.effective_user
     if not user:
         return
-    rows = await _services(context)["referrals"].dashboard(user.id)
-    buttons = [[_button(f"💰 {row.get('campaign_name','Campaign')[:28]} · {row.get('available_balance',0)} {row.get('currency','')}", f"ref:withdraw:{row['participant_id']}")] for row in rows]
+    rows = await _services(context)["referrals"].commission_withdrawal_dashboard(user.id)
+    eligible = [row for row in rows if Decimal(str(row.get("available_balance") or 0)) >= Decimal(str(row.get("minimum_withdrawal_amount") or 0))]
+    buttons = [[_button(
+        f"💰 Commission · {Decimal(str(row.get('available_balance') or 0)):.2f} ETB",
+        f"ref:withdraw:{row['participant_id']}",
+    )] for row in eligible]
     buttons.append([_button("💎 Referral Dashboard", "ref:home")])
-    await _show(update, "<b>💸 REQUEST WITHDRAWAL</b>\nChoose which campaign balance you want to withdraw.", InlineKeyboardMarkup(buttons))
+    text = "<b>💸 WITHDRAW BIRR COMMISSION</b>\nOnly commission earned from verified payments by your referred customers is available for withdrawal. Your balance will be reserved while the team reviews the request."
+    if not eligible:
+        minimum = max((Decimal(str(row.get("minimum_withdrawal_amount") or 0)) for row in rows), default=Decimal("0"))
+        text += f"\n\nYou need at least {minimum:.2f} ETB in available commission before requesting a withdrawal."
+    await _show(update, text, InlineKeyboardMarkup(buttons))
 
 
 async def handle_pending_referral_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:

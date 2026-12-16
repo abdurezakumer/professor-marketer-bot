@@ -40,16 +40,16 @@ begin
         created_by, activated_by, activated_at
     ) values (
         'service_commission_1y', 'Automatic Service Referral Commission',
-        'Earn a percentage of every verified service payment made by each referred customer for one year after their referral.',
-        'Reward referral marketers for customers who purchase the bot’s academic services.',
+        'Earn Birr commission from verified coin top-ups and eligible service payments made by each referred customer for one year after their referral.',
+        'Reward referral marketers when referred customers complete verified coin top-ups or service payments.',
         'ACTIVE', 'PERCENTAGE', p_reward_percentage,
         currency_code, 2, 0, p_minimum_withdrawal_amount,
         '{}', 'Students and customers referred by enrolled marketers',
-        'Share your unique referral link. Your referred customer’s eligible service payments can earn you commission for one year.',
+        'Share your unique referral link. Verified coin top-ups and eligible service payments by your referred customer can earn you Birr commission for one year.',
         now(), '2100-01-01 00:00:00+00',
         365, false, false, 2, 72,
         format(
-            'The first valid referral link used for a Telegram account is retained. Earn %s%% of each verified, non-refunded payment for an eligible service made by a referred customer during the 365 days after attribution. The reward is calculated from the verified payment amount in %s, rounded to the currency precision. Only payments confirmed by an administrator or trusted payment backend qualify. Rewards may be reviewed for suspicious activity, are reversed for refunds, and can be withdrawn after the stated minimum is reached. Referral links must be shared lawfully and without spam, misleading claims, self-referrals, or fake accounts. Earnings are not guaranteed.',
+            'The first valid referral link used for a Telegram account is retained. Earn %s%% of verified, non-refunded coin top-ups and eligible service payments made by a referred customer during the 365 days after attribution. Top-up commission is based on the confirmed amount paid in %s. Only approved or trusted-verified payments qualify. Rewards may be reviewed for suspicious activity and reversed for refunds. Birr withdrawals are limited to earned commission and are subject to the stated minimum. Referral links must be shared lawfully and without spam, misleading claims, self-referrals, or fake accounts. Earnings are not guaranteed.',
             p_reward_percentage::text, currency_code
         ),
         0, 0, now()

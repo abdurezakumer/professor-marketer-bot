@@ -43,6 +43,22 @@ class AcademicProjectRepository:
             self.db.client.table("academic_projects").select("*").eq("id", project_id).limit(1)
         ))
 
+    async def customer_rating(self, project_id: str) -> dict[str, Any] | None:
+        return result_one(await self.db.execute(
+            self.db.client.table("academic_project_ratings")
+            .select("rating,staff_telegram_user_id,created_at")
+            .eq("project_id", project_id).limit(1)
+        ))
+
+    async def submit_customer_rating(
+        self, project_id: str, telegram_user_id: int, rating: int,
+    ) -> dict[str, Any]:
+        return result_one(await self.db.rpc("submit_academic_project_rating", {
+            "p_project": project_id,
+            "p_telegram_user_id": telegram_user_id,
+            "p_rating": rating,
+        })) or {"outcome": "NOT_SAVED"}
+
     async def list_for_user(
         self, telegram_user_id: int, page: int = 0, page_size: int = 8,
     ) -> tuple[list[dict[str, Any]], int]:
@@ -110,6 +126,13 @@ class AcademicProjectRepository:
             .eq("active", True).limit(1)
         )
         return int(getattr(result, "count", 0) or 0)
+
+    async def staff_rating_summaries(self) -> dict[int, dict[str, Any]]:
+        rows = result_rows(await self.db.execute(
+            self.db.client.table("academic_project_staff_rating_summary")
+            .select("staff_telegram_user_id,rating_count,average_rating").limit(1000)
+        ))
+        return {int(row["staff_telegram_user_id"]): row for row in rows}
 
     async def set_staff_active(self, telegram_user_id: int, active: bool) -> dict[str, Any] | None:
         return result_one(await self.db.execute(

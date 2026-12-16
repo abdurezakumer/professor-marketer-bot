@@ -105,7 +105,7 @@ async def show_user_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         logger.warning("System coin wallet is unavailable", extra={"error_type": type(exc).__name__})
         await _show(
             update,
-            "<b>💼 Wallet</b>\nThe system coin wallet is not available yet. The administrator may need to apply the latest wallet migrations, including 022.",
+            "<b>💼 Wallet</b>\nYour wallet is temporarily unavailable. Please try again shortly or contact support if this continues.",
             InlineKeyboardMarkup([[_button("Main Dashboard", "user:main")]]),
         )
         return
@@ -125,21 +125,18 @@ async def show_user_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if requests:
         lines.extend(["", f"<b>🧾 TOP-UPS · PAGE {topups_page + 1}</b>"])
         for request in requests:
-            status = str(request.get("status") or "PENDING").replace("_", " ").title()
+            raw_status = str(request.get("status") or "PENDING").upper()
+            status = {
+                "PENDING": "Processing",
+                "APPROVED": "Coins added",
+                "REJECTED": "Not approved",
+                "EXPIRED": "Expired",
+            }.get(raw_status, raw_status.replace("_", " ").title())
             date = str(request.get("created_at") or "")[:10]
-            status_icon = "🟡" if status.casefold() in {"pending", "under review"} else "✅" if status.casefold() == "approved" else "⚪"
+            status_icon = "🟡" if raw_status == "PENDING" else "✅" if raw_status == "APPROVED" else "⚪"
             lines.append(f"{status_icon} <b>{Decimal(str(request.get('amount') or 0)):,.2f} coins</b> · {escape(status)} · {escape(date)}")
             if request.get("coin_discount_code"):
                 lines.append(f"  Promo {escape(str(request['coin_discount_code']))} · {Decimal(str(request.get('coin_discount_percent') or 0)):.2f}% off · paid {Decimal(str(request.get('payment_expected_amount_etb') or 0)):.2f} ETB")
-            if request.get("payment_provider"):
-                provider_name = "CBE" if request["payment_provider"] == "cbe" else "Telebirr"
-                lines.append(f"  {provider_name} · {escape(str(request.get('payment_verification_status') or 'NOT_CHECKED').replace('_',' ').title())}")
-            if request.get("payment_payer_name"):
-                lines.append(f"  Bank payer: {escape(str(request['payment_payer_name'])[:100])}")
-            if request.get("payment_transaction_at"):
-                lines.append(f"  Bank time: {_display_datetime(request['payment_transaction_at'])}")
-            if request.get("review_note"):
-                lines.append(f"  {escape(str(request['review_note'])[:200])}")
     if ledger:
         lines.extend(["", f"<b>📜 ACCOUNT ACTIVITY · PAGE {activity_page + 1}</b>"])
         for entry in ledger:
@@ -209,7 +206,7 @@ async def wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         context.user_data["wallet_pending"] = {"kind": "topup_package"}
         await _show(
             update,
-            "<b>Top up your system coins</b>\nChoose a package, pay, then send your receipt as a photo, PDF, SMS text, transaction reference, or bank receipt link. Check.et will verify it automatically; anything it cannot confirm goes to an admin for review.",
+            "<b>Top up your system coins</b>\nChoose a package, make the payment, then send your receipt or payment message here. We’ll review it and let you know when your coins are added.",
             _topup_package_keyboard(),
         )
     elif data == "wallet:other":
@@ -294,7 +291,7 @@ async def wallet_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             lines.append(f"⚠️ The {provider_name} receiving account is not configured. Please contact support before paying.")
         if config.system_coin_topup_payment_instructions.strip():
             lines.append(escape(config.system_coin_topup_payment_instructions.strip()[:700]))
-        lines.append("Send a receipt photo or PDF, paste the payment SMS/reference, or send the bank receipt link. Check.et checks the amount, receiver, and 72-hour date window. If it cannot confirm the payment, your request goes to admin review.")
+        lines.append("Send a receipt photo or PDF, paste the payment SMS or transaction reference, or send the bank receipt link. We’ll check the payment and update your wallet.")
         await _show(update, "\n\n".join(lines), _receipt_input_keyboard())
     elif data == "wallet:cancel":
         context.user_data.pop("wallet_pending", None)
@@ -440,7 +437,7 @@ async def wallet_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             await reply_localized(message, "Telegram could not store this receipt in the private payment channel. Please retry shortly.", user.id,
                 reply_markup=_receipt_input_keyboard())
             return True
-        payment_details = f"{input_type.upper()} payment evidence submitted for Check.et verification."
+        payment_details = f"{input_type.upper()} payment evidence submitted for review."
         amount = Decimal(action["amount"])
         wallet = _services(context)["wallet"]
         try:
@@ -521,9 +518,13 @@ async def wallet_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         base_etb = Decimal(str(request.get("payment_base_amount_etb") or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         if verification.get("status") == "APPROVED":
             balance = Decimal(str(verification.get("balance") or 0))
+            try:
+                await _services(context)["referrals"].notify_coin_topup_commission(request_id)
+            except Exception as exc:
+                logger.info("Coin top-up referral notification could not be sent", extra={"error_type": type(exc).__name__})
             await reply_localized(
                 message,
-                f"✅ Payment verified by Check.et. {amount:.2f} system coins were added. New balance: {balance:.2f} coins.{discount_note}",
+                f"✅ Payment confirmed. {amount:.2f} coins were added to your wallet. New balance: {balance:.2f} coins.{discount_note}",
                 user.id,
                 reply_markup=_wallet_keyboard(),
             )
@@ -533,19 +534,10 @@ async def wallet_text_input(update: Update, context: ContextTypes.DEFAULT_TYPE) 
                 f"Paid: {verification.get('payment_amount_etb', 'verified')} ETB\nReference: {verification.get('payment_transaction_id', transaction_id)}"
             )
         else:
-            verification_note = str(verification.get("verification_details") or "Check.et could not confirm the payment. Admin review is required.")
-            verification_code = str(verification.get("verification_code") or "")
-            if verification_code == "provider_unavailable":
-                check_status = "Check.et's bank receipt service is temporarily unavailable after automatic retries. Your request is with an admin for review."
-            elif verification_code in {"account_mismatch", "receiver_mismatch", "receiver_unknown"}:
-                check_status = "Check.et could not match the payment recipient. Your request is with an admin for review."
-            elif verification_code in {"amount_mismatch", "too_old", "date_unknown", "not_completed", "duplicate"}:
-                check_status = "Check.et could not confirm the payment amount, date, completion, or uniqueness. Your request is with an admin for review."
-            else:
-                check_status = "Check.et could not confirm it, so your request is with an admin for review."
+            verification_note = str(verification.get("verification_details") or "Payment requires a closer review.")
             await reply_localized(
                 message,
-                f"🕓 Your {input_type.upper()} was received for {amount:.2f} coins.{discount_note} Expected payment: {expected_etb:.2f} ETB. {check_status} No coins have been added yet.",
+                f"🕓 Thanks, your payment details have been received for {amount:.2f} coins.{discount_note} Our team is checking them now. We’ll message you when your wallet is updated.",
                 user.id,
                 reply_markup=_wallet_keyboard(),
             )
@@ -736,6 +728,10 @@ async def wallet_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             user_id = int(result["telegram_user_id"])
             amount = Decimal(str(result["amount"]))
             if status == "APPROVED":
+                try:
+                    await _services(context)["referrals"].notify_coin_topup_commission(request_id)
+                except Exception as exc:
+                    logger.info("Coin top-up referral notification could not be sent", extra={"error_type": type(exc).__name__})
                 message = f"Your {amount:.2f} system coins were added. New balance: {Decimal(str(result['balance'])):.2f} coins."
                 admin_message = f"Top-up approved. {amount:.2f} coins credited to user {user_id}."
             elif status == "EXPIRED":
@@ -755,7 +751,7 @@ async def wallet_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         ]))
     except Exception as exc:
         logger.exception("Wallet administrator action failed", extra={"callback_prefix": data.split(":", 2)[:2]})
-        await _show(update, "The wallet action could not be completed. Confirm migrations 005, 006, 016, 017, 021, and 022 are applied, then try again.", InlineKeyboardMarkup([
+        await _show(update, "The wallet action failed. Check the server log and confirm migrations 005, 006, 016, 017, 021, and 022 are applied.", InlineKeyboardMarkup([
             [_button("Discount Sessions", "walletadmin:discounts"), _button("Pending Top-Ups", "walletadmin:home")],
         ]))
 

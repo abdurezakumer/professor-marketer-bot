@@ -28,7 +28,9 @@ PROJECT_TYPES = {
     "thesis": ("Thesis / Dissertation", "THESIS_DISSERTATION"),
     "case": ("Case Study", "CASE_STUDY"),
     "report": ("Project Report", "PROJECT_REPORT"),
-    "other": ("Other", "OTHER"),
+    "web": ("Web Development", "WEB_DEVELOPMENT"),
+    "map": ("Map Creation / GIS", "MAP_CREATION"),
+    "other": ("Other Academic Project", "OTHER"),
 }
 SERVICE_LABELS = {value[1]: value[0] for value in PROJECT_TYPES.values()}
 FIXED_ETB_PRICES = {
@@ -278,9 +280,28 @@ def _project_type_keyboard() -> InlineKeyboardMarkup:
         [_button("🔬 Research Paper", "project:type:paper"), _button("🧪 Lab Report", "project:type:lab")],
         [_button("📚 Literature Review", "project:type:literature"), _button("🎓 Thesis / Dissertation", "project:type:thesis")],
         [_button("📊 Case Study", "project:type:case"), _button("📋 Project Report", "project:type:report")],
-        [_button("✨ Other Project", "project:type:other")],
+        [_button("💻 Web Development", "project:type:web"), _button("🗺 Map / GIS", "project:type:map")],
+        [_button("✨ Other Academic Project", "project:type:other")],
         [_button("📁 My Projects", "project:list"), _button("🏠 Main Dashboard", "user:main")],
     ]
+    return InlineKeyboardMarkup(rows)
+
+
+def _delivery_keyboard(
+    project_id: str, rating: int | None = None, status: str = "DELIVERED",
+) -> InlineKeyboardMarkup:
+    rows = []
+    if status == "DELIVERED":
+        rows.append([
+            _button("✅ Accept delivery", f"project:delivery:accept:{project_id}"),
+            _button("🔄 Request revision", f"project:delivery:revision:{project_id}"),
+        ])
+    else:
+        rows.append([_button("📁 My Projects", "project:list"), _button("🏠 Main Dashboard", "user:main")])
+    if rating is None:
+        rows.append([_button(f"{stars}⭐", f"project:rate:{project_id}:{stars}") for stars in range(1, 6)])
+    else:
+        rows.append([_button(f"⭐ Your rating: {rating}/5", "project:noop")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -394,6 +415,7 @@ def _project_dashboard_keyboard(
     files: list[dict[str, Any]],
     demo_mode: bool = False,
     etb_per_coin: Decimal | None = None,
+    customer_rating: int | None = None,
 ) -> InlineKeyboardMarkup:
     project_id = str(project["id"])
     rows: list[list[InlineKeyboardButton]] = []
@@ -465,8 +487,10 @@ def _project_dashboard_keyboard(
                 rows.append([_button("🕓 Receipt pending admin review", "project:noop")])
             else:
                 rows.append([_button("📷 Upload payment receipt", f"project:payment:upload:{project_id}")])
-        if project.get("status") == "DELIVERED":
-            rows.append([_button("✅ Accept delivery", f"project:delivery:accept:{project_id}"), _button("🔄 Request revision", f"project:delivery:revision:{project_id}")])
+        if project.get("status") in {"DELIVERED", "COMPLETED"}:
+            rows.extend([list(row) for row in _delivery_keyboard(
+                project_id, customer_rating, str(project.get("status")),
+            ).inline_keyboard])
     return InlineKeyboardMarkup(rows)
 
 
@@ -557,8 +581,12 @@ async def _show_project_dashboard(
                     lines.append(f"Admin note: {escape(str(project['payment_receipt_note'])[:300])}")
     if notice:
         lines.insert(0, f"✅ {escape(notice)}")
+    rating = None
+    if project.get("status") in {"DELIVERED", "COMPLETED"}:
+        saved_rating = await _repo(context).customer_rating(str(project["id"]))
+        rating = int(saved_rating["rating"]) if saved_rating else None
     await _show(update, context, "\n".join(lines), _project_dashboard_keyboard(
-        project, files, config.demo_mode, config.system_coin_topup_rate,
+        project, files, config.demo_mode, config.system_coin_topup_rate, rating,
     ))
 
 
@@ -578,7 +606,7 @@ async def show_user_projects(
     except Exception as exc:
         logger.warning("Academic project list unavailable", extra={"error_type": type(exc).__name__})
         await _show(update, context,
-            "<b>📁 My Projects</b>\nProject records are temporarily unavailable. Confirm migration 007 is applied, then try again.",
+            "<b>📁 My Projects</b>\nYour projects are temporarily unavailable. Please try again shortly or message support if this continues.",
             InlineKeyboardMarkup([[_button("Start Writing", "user:write"), _button("Main Dashboard", "user:main")]]))
         return
     page_count = max(1, (total + 7) // 8)
@@ -667,8 +695,6 @@ def _status_keyboard(project: dict[str, Any], role: str, demo_mode: bool = False
             rows.append([_button("My Projects", "project:list"), _button("Main Dashboard", "user:main")])
         if status == "QUOTED" and not demo_mode:
             rows.append([_button("✅ Accept quotation", f"project:quote:accept:{project_id}"), _button("Decline", f"project:quote:decline:{project_id}")])
-        if status == "DELIVERED":
-            rows.append([_button("✅ Accept delivery", f"project:delivery:accept:{project_id}"), _button("🔄 Request revision", f"project:delivery:revision:{project_id}")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -773,12 +799,21 @@ async def _notify_staff_offer_taken(
 
 async def _admin_project_detail(update: Update, context: ContextTypes.DEFAULT_TYPE, project: dict[str, Any]) -> None:
     files = await _repo(context).files(str(project["id"]))
-    await _show(update, context, _detail_text(project, files), _status_keyboard(project, "ADMIN", _services(context)["config"].demo_mode))
+    detail = _detail_text(project, files)
+    rating = await _repo(context).customer_rating(str(project["id"]))
+    if rating:
+        detail += f"\n\n<b>Customer rating:</b> {'⭐' * int(rating['rating'])} ({int(rating['rating'])}/5)"
+        if rating.get("staff_telegram_user_id"):
+            detail += f"\nAutomatically recorded for staff <code>{int(rating['staff_telegram_user_id'])}</code>."
+    await _show(update, context, detail, _status_keyboard(project, "ADMIN", _services(context)["config"].demo_mode))
 
 
 async def _staff_project_detail(update: Update, context: ContextTypes.DEFAULT_TYPE, project: dict[str, Any]) -> None:
     files = await _repo(context).files(str(project["id"]))
     detail = _detail_text(project, files)
+    rating = await _repo(context).customer_rating(str(project["id"]))
+    if rating:
+        detail += f"\n\n<b>Customer rating:</b> {'⭐' * int(rating['rating'])} ({int(rating['rating'])}/5)"
     detail += f"\n\nProject files recorded: {len(files)}. Customer content stays limited to assigned staff and administrators."
     await _show(update, context, detail, _status_keyboard(project, "STAFF", _services(context)["config"].demo_mode))
 
@@ -941,6 +976,7 @@ async def _show_staff_registry(
         page = clamped_page
         staff, _ = await _repo(context).list_staff(active=None, page=page, page_size=20)
     active_count = await _repo(context).active_staff_count()
+    rating_summaries = await _repo(context).staff_rating_summaries()
     lines = ["<b>👩‍💻 Project Staff</b>", f"Active: {active_count} · Registered: {total} · Page {page + 1}/{page_count}"]
     if notice:
         lines.insert(0, notice)
@@ -949,7 +985,12 @@ async def _show_staff_registry(
         staff_id = int(row["telegram_user_id"])
         display_name = str(row.get("display_name") or "").strip() or f"Telegram ID {staff_id}"
         state = "ACTIVE" if row.get("active") else "DISABLED"
-        lines.append(f"• {escape(display_name[:100])} · <code>{staff_id}</code> · {state}")
+        summary = rating_summaries.get(staff_id)
+        rating_label = (
+            f" · ⭐ {Decimal(str(summary['average_rating'])):.2f}/5 ({int(summary['rating_count'])})"
+            if summary else " · unrated"
+        )
+        lines.append(f"• {escape(display_name[:100])} · <code>{staff_id}</code> · {state}{rating_label}")
         action = "disable" if row.get("active") else "enable"
         label = f"⏸ Disable · {display_name}" if row.get("active") else f"▶️ Enable · {display_name}"
         buttons.append([_button(label[:60], f"project:admin:staff:{action}:{staff_id}:{page}")])
@@ -1594,11 +1635,8 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 "status": "DELIVERED", "delivered_at": datetime.now(timezone.utc).isoformat(),
             }, user.id, "DELIVERED", {"file_count": sent})
             if project:
-                keyboard = InlineKeyboardMarkup([[
-                    _button("✅ Accept Delivery", f"project:delivery:accept:{project_id}"),
-                    _button("🔄 Request Revision", f"project:delivery:revision:{project_id}"),
-                ]])
-                await _notify_customer(context, project, f"🎉 Project <b>{escape(project['project_code'])}</b> is ready. The files were sent here in Telegram. Please confirm delivery or request a revision.", keyboard)
+                keyboard = _delivery_keyboard(project_id)
+                await _notify_customer(context, project, f"🎉 Project <b>{escape(project['project_code'])}</b> is ready. The files were sent here in Telegram. Please confirm delivery or request a revision, and rate the work below.", keyboard)
                 await _admin_project_detail(update, context, project)
             return
         if data.startswith("project:admin:dconf:"):
@@ -1612,11 +1650,8 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 "status": "DELIVERED", "delivered_at": datetime.now(timezone.utc).isoformat(),
             }, user.id, "DELIVERY_CONFIRMED_AFTER_REVIEW")
             if project:
-                keyboard = InlineKeyboardMarkup([[
-                    _button("✅ Accept Delivery", f"project:delivery:accept:{project_id}"),
-                    _button("🔄 Request Revision", f"project:delivery:revision:{project_id}"),
-                ]])
-                await _notify_customer(context, project, f"Project <b>{escape(project['project_code'])}</b> is ready. Please confirm delivery or request a revision.", keyboard)
+                keyboard = _delivery_keyboard(project_id)
+                await _notify_customer(context, project, f"Project <b>{escape(project['project_code'])}</b> is ready. Please confirm delivery or request a revision, and rate the work below.", keyboard)
                 await _admin_project_detail(update, context, project)
             return
         if data.startswith("project:admin:dretry:"):
@@ -1992,6 +2027,40 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 f"Write a clear progress note for <code>{escape(project['project_code'])}</code> (10–2,000 characters). The customer will receive this note with the completion bar.",
                 InlineKeyboardMarkup([[_button("Cancel", back)]]))
             return
+        if data.startswith("project:rate:"):
+            project_id = _parse_project_id(parts[2])
+            stars = int(parts[3])
+            if stars < 1 or stars > 5:
+                return
+            project = await _repo(context).get_for_user(project_id, user.id)
+            if not project or project.get("status") not in {"DELIVERED", "COMPLETED"}:
+                await query.answer("This project is not ready for a rating.", show_alert=True)
+                return
+            result = await _repo(context).submit_customer_rating(project_id, user.id, stars)
+            rating = int(result.get("rating") or stars)
+            saved = result.get("outcome") == "RATING_SAVED"
+            if saved:
+                staff_id = result.get("staff_telegram_user_id")
+                if staff_id:
+                    try:
+                        await context.bot.send_message(
+                            chat_id=int(staff_id),
+                            text=f"⭐ Your work on <code>{escape(str(project.get('project_code') or 'project'))}</code> received {rating}/5 from the customer. The rating has been recorded automatically.",
+                            parse_mode="HTML",
+                        )
+                    except TelegramError as exc:
+                        logger.info("Project staff rating notification could not be delivered", extra={"error_type": type(exc).__name__})
+                await _notify_admins(
+                    context,
+                    f"⭐ Project <code>{escape(str(project.get('project_code') or ''))}</code> received {rating}/5.",
+                    InlineKeyboardMarkup([[_button("Open Project", f"project:admin:open:{project_id}")]]),
+                )
+            await _show(
+                update, context,
+                f"Thank you for rating your project <b>{escape(str(project.get('project_code') or ''))}</b>. Your feedback helps us improve.",
+                _delivery_keyboard(project_id, rating, str(project.get("status"))),
+            )
+            return
         if data.startswith("project:delivery:accept:") or data.startswith("project:delivery:revision:"):
             project_id = _parse_project_id(parts[3])
             project = await _repo(context).get_for_user(project_id, user.id)
@@ -2001,7 +2070,16 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 project = await _repo(context).update_admin(project_id, {"status": "COMPLETED"}, user.id, "DELIVERY_ACCEPTED")
                 if project:
                     await _notify_admins(context, f"Customer accepted delivery for <code>{escape(project['project_code'])}</code>.")
-                    await _show(update, context, f"Thank you for confirming delivery of <b>{escape(project['project_code'])}</b>.", InlineKeyboardMarkup([[_button("My Projects", "project:list"), _button("Main Dashboard", "user:main")]]))
+                    saved_rating = await _repo(context).customer_rating(project_id)
+                    await _show(
+                        update, context,
+                        f"Thank you for confirming delivery of <b>{escape(project['project_code'])}</b>. How was the work?",
+                        _delivery_keyboard(
+                            project_id,
+                            int(saved_rating["rating"]) if saved_rating else None,
+                            "COMPLETED",
+                        ),
+                    )
             else:
                 context.user_data["academic_project_pending"] = {"kind": "revision", "project_id": project_id}
                 await _show(update, context, "Tell us what needs revision in one message (up to 2,000 characters).", InlineKeyboardMarkup([[_button("Cancel", f"project:open:{project_id}")]]))
@@ -2011,7 +2089,11 @@ async def project_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await _show(update, context, "That project action expired. Reopen the project menu and try again.", InlineKeyboardMarkup([[_button("My Projects", "project:list")]]))
     except Exception as exc:
         logger.exception("Academic project action failed", extra={"error_type": type(exc).__name__})
-        message = "The project feature is unavailable. Confirm migrations 007, 008, 012, 013, 014, 017, and 018 have been applied, then try again."
+        message = (
+            "The project action failed. Check the server log and confirm migration 023 is applied."
+            if user.id in config.admin_ids else
+            "I couldn't complete that project action just now. Please try again shortly or message support if it continues."
+        )
         await _show(update, context, message, InlineKeyboardMarkup([[_button("Main Dashboard", "user:main")]]), parse_mode=None)
 
 

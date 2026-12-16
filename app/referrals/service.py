@@ -160,11 +160,23 @@ class ReferralService:
         percentage = Decimal(str(self.config.referral_service_commission_percentage))
         if percentage > Decimal(str(self.config.max_referral_reward_percentage)):
             raise ValueError("REFERRAL_SERVICE_COMMISSION_PERCENTAGE exceeds MAX_REFERRAL_REWARD_PERCENTAGE.")
-        return result_one(await self.db.rpc("ensure_referral_service_commission_campaign", {
+        campaign = result_one(await self.db.rpc("ensure_referral_service_commission_campaign", {
             "p_reward_percentage": str(percentage),
-            "p_currency": self.config.default_referral_currency,
+            "p_currency": "ETB",
             "p_minimum_withdrawal_amount": str(self.config.referral_service_commission_minimum_withdrawal),
         })) or {}
+        if campaign.get("id"):
+            customer_terms = {
+                "description": "Earn Birr commission from each referred customer’s verified coin top-ups and eligible service payments for one year after their referral.",
+                "objective": "Reward referral marketers when referred customers complete verified coin top-ups or service payments.",
+                "landing_message": "Share your unique referral link. Verified coin top-ups and eligible service payments by your referred customer can earn you Birr commission for one year.",
+                "terms": "The first valid referral link used for a Telegram account is retained. Earn the campaign percentage of verified, non-refunded coin top-ups and eligible service payments in ETB during the 365 days after attribution. Top-up commission is based on the confirmed amount paid. Only approved or trusted-verified payments qualify. Rewards may be reviewed for suspicious activity and are reversed for refunds. Birr withdrawals are limited to earned commission and are subject to the stated minimum. Referral links must be shared lawfully and without spam, misleading claims, self-referrals, or fake accounts. Earnings are not guaranteed.",
+            }
+            await self.db.execute(
+                self.db.client.table("referral_campaigns").update(customer_terms).eq("id", campaign["id"])
+            )
+            campaign.update(customer_terms)
+        return campaign
 
     async def accept_campaign_terms(self, telegram_user_id: int, campaign_id: UUID) -> dict[str, Any]:
         self._require_rewards_enabled()
@@ -204,6 +216,12 @@ class ReferralService:
     async def dashboard(self, telegram_user_id: int) -> list[dict[str, Any]]:
         await self.ensure_service_commission_participant(telegram_user_id)
         return result_rows(await self.db.rpc("referral_participant_dashboard", {"p_telegram_user_id": telegram_user_id}))
+
+    async def commission_withdrawal_dashboard(self, telegram_user_id: int) -> list[dict[str, Any]]:
+        await self.ensure_service_commission_participant(telegram_user_id)
+        return result_rows(await self.db.rpc("referral_commission_withdrawal_dashboard", {
+            "p_telegram_user_id": telegram_user_id,
+        }))
 
     async def ensure_service_commission_participant(self, telegram_user_id: int) -> dict[str, Any] | None:
         """Provision an automatic commission link when referral rewards are enabled."""
@@ -419,6 +437,36 @@ class ReferralService:
         await self._notify_payment_reward(result)
         return result
 
+    async def notify_coin_topup_commission(self, request_id: UUID | str) -> None:
+        payment_id = f"system-coin-topup:{request_id}"
+        reward = result_one(await self.db.execute(
+            self.db.client.table("referral_rewards")
+            .select("id,participant_id,reward_amount,currency,status")
+            .eq("qualifying_payment_id", payment_id).limit(1)
+        ))
+        if not reward:
+            return
+        participant = await self.participant_by_id(UUID(str(reward["participant_id"])))
+        if not participant:
+            return
+        status = str(reward.get("status") or "")
+        outcome = {
+            "AVAILABLE": "AVAILABLE",
+            "APPROVED": "AVAILABLE",
+            "PENDING_APPROVAL": "PENDING_APPROVAL",
+            "PENDING_VALIDATION": "PENDING_VALIDATION",
+        }.get(status)
+        if not outcome:
+            return
+        await self._notify_payment_reward({
+            "outcome": outcome,
+            "reward_id": reward.get("id"),
+            "participant_id": reward.get("participant_id"),
+            "referrer_telegram_user_id": participant.get("telegram_user_id"),
+            "reward_amount": reward.get("reward_amount"),
+            "currency": reward.get("currency"),
+        })
+
     async def review_academic_project_payment_receipt(
         self, project_id: UUID, admin_id: int, decision: str, note: str | None = None,
     ) -> dict[str, Any]:
@@ -446,13 +494,13 @@ class ReferralService:
         referrer_id = result.get("referrer_telegram_user_id")
         reward_text = f"{result.get('reward_amount')} {result.get('currency')}"
         if referrer_id and outcome == "AVAILABLE":
-            await self._notify(referrer_id, f"A referred customer paid for a service. You earned {reward_text}; it is available in your referral dashboard.")
+            await self._notify(referrer_id, f"A referred customer completed a verified payment. You earned {reward_text} in Birr commission; it is available in your referral dashboard.")
         elif referrer_id and outcome == "PENDING_APPROVAL":
-            await self._notify(referrer_id, f"A referred customer paid for a service. Your {reward_text} reward is awaiting administrator approval.")
+            await self._notify(referrer_id, f"A referred customer completed a payment. Your {reward_text} Birr commission is awaiting review.")
             for admin_id in self.config.admin_ids:
                 await self._notify(admin_id, f"Referral reward {reward_text} is awaiting administrator approval. Reward ID: {result.get('reward_id')}.")
         elif referrer_id and outcome == "PENDING_VALIDATION":
-            await self._notify(referrer_id, "A referred customer payment was recorded. The commission is held for an additional activity review.")
+            await self._notify(referrer_id, "A referred customer payment was recorded. Your Birr commission is held for an additional review.")
             for admin_id in self.config.admin_ids:
                 await self._notify(admin_id, f"Referral reward requires risk review. Reward ID: {result.get('reward_id')}.")
 
