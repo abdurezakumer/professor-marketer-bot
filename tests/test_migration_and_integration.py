@@ -21,7 +21,7 @@ def test_all_numbered_migrations_exist_in_order() -> None:
     migration_dir = Path(__file__).parents[1] / "migrations"
     numbers = sorted(int(path.name[:3]) for path in migration_dir.glob("[0-9][0-9][0-9]_*.sql"))
 
-    assert numbers == list(range(1, 30))
+    assert numbers == list(range(1, 31))
 
 
 @pytest.mark.migration_contract

@@ -202,6 +202,9 @@ def _customer_dashboard_keyboard() -> InlineKeyboardMarkup:
 
 async def _customer_dashboard_keyboard_for(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> InlineKeyboardMarkup:
     rows = [list(row) for row in _customer_dashboard_keyboard().inline_keyboard]
+    user_app_url = _services(context)["config"].user_mini_app_url
+    if user_app_url:
+        rows.insert(0, [InlineKeyboardButton("✨ My Space · Mini App", web_app=WebAppInfo(url=user_app_url))])
     try:
         if await _services(context)["academic_projects"].is_active_staff(user_id):
             rows.append([_button("📬 Project Offers", "project:staff:offers")])

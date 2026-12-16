@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from cryptography.fernet import Fernet, InvalidToken
 
 
@@ -17,7 +19,7 @@ def encrypt_payout_details(value: str, key: str | None) -> str:
     if not 5 <= len(cleaned) <= 500:
         raise ValueError("Payout details must be between 5 and 500 characters.")
     lowered = cleaned.casefold()
-    if any(word in lowered for word in ("password", "pin", "passcode", "secret code")):
+    if re.search(r"\b(?:password|pin|passcode|secret\s+code)\b", lowered):
         raise ValueError("Never send a password, PIN, or payment authorization code.")
     return _fernet(key).encrypt(cleaned.encode("utf-8")).decode("ascii")
 

@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, WebAppInfo
 from telegram.error import TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 
@@ -17,7 +17,6 @@ from app.ai.base import provider_failure_hint
 from app.ai.schemas import ProviderFailure
 from app.i18n import get_cached_language, reply_localized, translate, translate_markup
 from app.referrals.models import ReferralCampaignDraft
-from app.referrals.payout_crypto import encrypt_payout_details, mask_payout_details
 from app.security import require_admin
 
 logger = logging.getLogger(__name__)
@@ -152,10 +151,15 @@ async def _show_customer_dashboard(update: Update, context: ContextTypes.DEFAULT
     if not user:
         return
     if _services(context)["config"].demo_mode:
+        rows = []
+        app_url = _services(context)["config"].user_mini_app_url
+        if app_url:
+            rows.append([InlineKeyboardButton("🏦 Manage CBE payout in My Space", web_app=WebAppInfo(url=app_url))])
+        rows.append([_button("Main Dashboard", "user:main")])
         await _show(
             update,
-            "<b>Referral Program · Demo</b>\nReferral tracking, earnings, and payouts are disabled in this free personal demo.",
-            InlineKeyboardMarkup([[_button("Main Dashboard", "user:main")]]),
+            "<b>Referral Program · Demo</b>\nNew referral rewards are disabled in this demo. Any commission already credited to your account remains available to withdraw in My Space.",
+            InlineKeyboardMarkup(rows),
         )
         return
     page = max(0, page)
@@ -294,17 +298,26 @@ async def _withdrawal_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     user = update.effective_user
     if not user:
         return
-    rows = await _services(context)["referrals"].commission_withdrawal_dashboard(user.id)
+    rows = [
+        row for row in await _services(context)["referrals"].commission_withdrawal_dashboard(user.id)
+        if str(row.get("currency") or "ETB").upper() == "ETB"
+    ]
     eligible = [row for row in rows if Decimal(str(row.get("available_balance") or 0)) >= Decimal(str(row.get("minimum_withdrawal_amount") or 0))]
-    buttons = [[_button(
-        f"💰 Commission · {Decimal(str(row.get('available_balance') or 0)):.2f} ETB",
-        f"ref:withdraw:{row['participant_id']}",
-    )] for row in eligible]
+    buttons: list[list[InlineKeyboardButton]] = []
+    app_url = _services(context)["config"].user_mini_app_url
+    if app_url:
+        buttons.append([InlineKeyboardButton("🏦 Open secure CBE payout", web_app=WebAppInfo(url=app_url))])
     buttons.append([_button("💎 Referral Dashboard", "ref:home")])
-    text = "<b>💸 WITHDRAW BIRR COMMISSION</b>\nOnly commission earned from verified payments by your referred customers is available for withdrawal. Your balance will be reserved while the team reviews the request."
+    text = "<b>💸 WITHDRAW BIRR COMMISSION</b>\nOnly commission earned from verified payments by your referred customers is available. Register your CBE account and set a withdrawal password in My Space. The team reviews requests and makes transfers manually."
+    if eligible:
+        text += "\n\n<b>Available balances</b>"
+        for row in eligible[:8]:
+            text += f"\n• {Decimal(str(row.get('available_balance') or 0)):.2f} {escape(str(row.get('currency') or 'ETB'))} · minimum {Decimal(str(row.get('minimum_withdrawal_amount') or 0)):.2f}"
     if not eligible:
         minimum = max((Decimal(str(row.get("minimum_withdrawal_amount") or 0)) for row in rows), default=Decimal("0"))
-        text += f"\n\nYou need at least {minimum:.2f} ETB in available commission before requesting a withdrawal."
+        text += f"\n\nYou need at least {minimum:.2f} ETB in available commission before requesting a withdrawal. You can register your CBE account and set your password in My Space now."
+    if not app_url:
+        text += "\n\nThe secure payout page is not configured yet. Please try again later or contact support."
     await _show(update, text, InlineKeyboardMarkup(buttons))
 
 
@@ -319,6 +332,17 @@ async def handle_pending_referral_text(update: Update, context: ContextTypes.DEF
     admin_action = str(kind).startswith("referral_admin_") or kind == "referral_campaign_wizard" or kind == "referral_campaign_edit_json"
     if admin_action and not await require_admin(update, config.admin_ids):
         return True
+    if kind in {"referral_withdrawal_amount", "referral_withdrawal_details", "referral_withdrawal_confirm"}:
+        context.user_data.pop("pending_action", None)
+        rows = []
+        if config.user_mini_app_url:
+            rows.append([InlineKeyboardButton("🏦 Open secure CBE payout", web_app=WebAppInfo(url=config.user_mini_app_url))])
+        rows.append([_button("💎 Referral Dashboard", "ref:home")])
+        await update.effective_message.reply_text(
+            "For your security, register your CBE account and request withdrawals in My Space. Do not send bank details or passwords in chat.",
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+        return True
     if (admin_action or str(kind).startswith("referral_withdrawal_")) and update.effective_chat.type != "private":
         await update.effective_message.reply_text("For privacy, continue this referral action in a private chat with the bot.")
         return True
@@ -328,12 +352,6 @@ async def handle_pending_referral_text(update: Update, context: ContextTypes.DEF
         return True
     if kind == "referral_campaign_edit_json":
         await _campaign_edit_input(update, context, action, raw)
-        return True
-    if kind == "referral_withdrawal_amount":
-        await _withdrawal_amount_input(update, context, action, raw)
-        return True
-    if kind == "referral_withdrawal_details":
-        await _withdrawal_details_input(update, context, action, raw)
         return True
     if kind == "referral_admin_withdrawal_reason":
         await _withdrawal_admin_reason(update, context, action, raw)
@@ -791,55 +809,6 @@ async def _campaign_promotion(update: Update, context: ContextTypes.DEFAULT_TYPE
     ]))
 
 
-async def _withdrawal_amount_input(update: Update, context: ContextTypes.DEFAULT_TYPE, action: dict[str, Any], raw: str) -> None:
-    try:
-        amount = Decimal(raw)
-        if amount <= 0:
-            raise ValueError
-    except (InvalidOperation, ValueError):
-        await reply_localized(update.effective_message, "Send a positive decimal amount, for example 250.00.", update.effective_user.id if update.effective_user else None)
-        return
-    row = action["dashboard"]
-    available = Decimal(str(row.get("available_balance") or 0))
-    minimum = Decimal(str(row.get("minimum_withdrawal_amount") or 0))
-    if amount < minimum or amount > available:
-        await reply_localized(update.effective_message, f"Enter an amount from {minimum} to {available} {row['currency']}.", update.effective_user.id if update.effective_user else None)
-        return
-    action.update({"amount": str(amount), "kind": "referral_withdrawal_details", "idempotency_key": str(uuid4())})
-    context.user_data["pending_action"] = action
-    await reply_localized(update.effective_message, "Send `payment method | account or phone details`. Do not send a PIN, password, or authorization code. Details are encrypted before they are saved.", update.effective_user.id if update.effective_user else None, parse_mode="Markdown")
-
-
-async def _withdrawal_details_input(update: Update, context: ContextTypes.DEFAULT_TYPE, action: dict[str, Any], raw: str) -> None:
-    if update.effective_chat.type != "private":
-        await reply_localized(update.effective_message, "For privacy, submit payout details in a private chat with this bot.", update.effective_user.id if update.effective_user else None)
-        return
-    parts = raw.split("|", 1)
-    if len(parts) != 2 or not parts[0].strip():
-        await reply_localized(update.effective_message, "Use `payment method | account or phone details`.", update.effective_user.id if update.effective_user else None, parse_mode="Markdown")
-        return
-    try:
-        ciphertext = encrypt_payout_details(parts[1], _services(context)["config"].referral_payout_encryption_key.get_secret_value() or None)
-    except ValueError as exc:
-        await update.effective_message.reply_text(str(exc))
-        return
-    try:
-        await update.effective_message.delete()
-    except TelegramError:
-        logger.info("Could not remove the participant's plaintext payout-details message")
-    action["kind"] = "referral_withdrawal_confirm"
-    action["payout_method"] = parts[0].strip()[:60]
-    action["payout_ciphertext"] = ciphertext
-    action["payout_masked"] = mask_payout_details(parts[1])
-    context.user_data["pending_action"] = action
-    await reply_localized(update.effective_message,
-        f"Confirm a request for {action['amount']} {action['dashboard']['currency']} via {escape(action['payout_method'])} ({escape(action['payout_masked'])})? Funds are reserved only after confirmation.",
-        update.effective_user.id if update.effective_user else None,
-        reply_markup=InlineKeyboardMarkup([[_button("Confirm request", "ref:withdraw-confirm"), _button("Cancel", "ref:withdraw-cancel")]]),
-        parse_mode="HTML",
-    )
-
-
 async def _withdrawal_admin_reason(update: Update, context: ContextTypes.DEFAULT_TYPE, action: dict[str, Any], raw: str) -> None:
     if not raw or len(raw) > 500:
         await update.effective_message.reply_text("Enter a reason between 1 and 500 characters.")
@@ -886,7 +855,9 @@ async def referral_customer_callback(update: Update, context: ContextTypes.DEFAU
     context.user_data.pop("customer_dashboard_pending", None)
     context.user_data.pop("wallet_pending", None)
     data = query.data or ""
-    if _services(context)["config"].demo_mode:
+    if _services(context)["config"].demo_mode and data not in {
+        "ref:withdraw-menu", "ref:withdraw-confirm", "ref:withdraw-cancel",
+    } and not data.startswith("ref:withdraw:"):
         await _show_customer_dashboard(update, context)
         return
     try:
@@ -945,31 +916,10 @@ async def referral_customer_callback(update: Update, context: ContextTypes.DEFAU
         elif data == "ref:withdraw-menu":
             await _withdrawal_menu(update, context)
         elif data.startswith("ref:withdraw:"):
-            if update.effective_chat.type != "private":
-                raise ValueError("Withdrawal details can only be submitted in a private bot chat.")
-            if not _services(context)["config"].referral_payout_encryption_key.get_secret_value():
-                raise ValueError("Withdrawals are not configured yet. Contact the administrator; payout details cannot currently be accepted securely.")
-            participant_id = UUID(data.split(":", 2)[2])
-            row = next((item for item in await _services(context)["referrals"].dashboard(update.effective_user.id) if item["participant_id"] == str(participant_id)), None)
-            if not row:
-                raise ValueError("Referral balance not found.")
-            context.user_data["pending_action"] = {"kind": "referral_withdrawal_amount", "participant_id": str(participant_id), "dashboard": row}
-            await _show(update, f"Available: {escape(str(row['available_balance']))} {escape(row['currency'])}. Minimum: {escape(str(row['minimum_withdrawal_amount']))} {escape(row['currency'])}. Send the amount you want to request.", InlineKeyboardMarkup([[_button("Cancel", "ref:withdraw-cancel")]]))
+            await _withdrawal_menu(update, context)
         elif data == "ref:withdraw-confirm":
-            action = context.user_data.get("pending_action")
-            if not isinstance(action, dict) or action.get("kind") != "referral_withdrawal_confirm":
-                raise ValueError("Withdrawal confirmation expired. Start again.")
-            saved = await _services(context)["referrals"].request_withdrawal_encrypted(
-                UUID(action["participant_id"]), update.effective_user.id, Decimal(action["amount"]), action["dashboard"]["currency"],
-                action["payout_method"], action["payout_ciphertext"], action["payout_masked"], UUID(action["idempotency_key"]),
-            )
             context.user_data.pop("pending_action", None)
-            for admin_id in _services(context)["config"].admin_ids:
-                try:
-                    await context.bot.send_message(chat_id=admin_id, text=f"New manual referral withdrawal: {saved['requested_amount']} {saved['currency']} · request {saved['id']} · payout details {saved['payout_details_masked']}.")
-                except TelegramError:
-                    logger.info("Unable to notify an administrator about a referral withdrawal")
-            await _show(update, f"Withdrawal request received. Request ID: <code>{saved['id']}</code>. The balance is reserved while an administrator reviews it.", InlineKeyboardMarkup([[_button("My rewards", "ref:home")]]))
+            await _withdrawal_menu(update, context)
         elif data == "ref:withdraw-cancel":
             context.user_data.pop("pending_action", None)
             await _show(update, "Withdrawal request cancelled. No balance was reserved.", InlineKeyboardMarkup([[_button("Dashboard", "ref:home")]]))

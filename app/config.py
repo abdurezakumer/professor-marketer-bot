@@ -145,6 +145,31 @@ class Settings(BaseSettings):
                 return f"https://{parsed.netloc}/admin"
         return self.telegram_webapp_url
 
+    @property
+    def user_mini_app_url(self) -> str:
+        """Stable customer Mini App URL on Vercel, or the configured HTTPS host locally."""
+        host = (
+            os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip()
+            or os.getenv("VERCEL_URL", "").strip()
+        )
+        if host:
+            candidate = host if "://" in host else f"https://{host}"
+            parsed = urlsplit(candidate)
+            if (
+                parsed.scheme == "https"
+                and parsed.hostname
+                and not parsed.username
+                and not parsed.password
+                and parsed.path in {"", "/"}
+                and not parsed.query
+                and not parsed.fragment
+            ):
+                return f"https://{parsed.netloc}/user"
+        configured = urlsplit(self.telegram_webapp_url)
+        if configured.scheme == "https" and configured.hostname and not configured.username and not configured.password:
+            return f"https://{configured.netloc}/user"
+        return ""
+
     @field_validator("telegram_webhook_url")
     @classmethod
     def validate_telegram_webhook_url(cls, value: str) -> str:

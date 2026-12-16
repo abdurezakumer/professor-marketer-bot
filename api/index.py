@@ -18,7 +18,9 @@ from app.webadmin import (
     _HTML,
     _dispatch_action,
     validate_init_data,
+    validate_init_data_user,
 )
+from app.user_miniapp import USER_MINI_APP_HTML, dispatch_user_action
 from app.telegram.webhook_runtime import (
     configure_runtime_notifications,
     process_webhook_update,
@@ -81,6 +83,11 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/cron/run":
             self._handle_scheduled_runtime()
             return
+        if path in {"/user", "/user/"}:
+            nonce = secrets.token_urlsafe(18)
+            body = USER_MINI_APP_HTML.replace("__NONCE__", nonce).encode("utf-8")
+            self._respond(HTTPStatus.OK, "text/html; charset=utf-8", body, nonce=nonce)
+            return
         if path in {"/", "/admin", "/admin/", "/login"}:
             nonce = secrets.token_urlsafe(18)
             document = _ADMIN_HTML if path.startswith("/admin") else _HTML
@@ -106,7 +113,10 @@ class handler(BaseHTTPRequestHandler):
         if path == "/api/telegram/webhook":
             self._handle_telegram_webhook()
             return
-        if path not in {"/api/admin/dashboard", "/api/admin/action"}:
+        if path not in {
+            "/api/admin/dashboard", "/api/admin/action",
+            "/api/user/dashboard", "/api/user/action",
+        }:
             self._respond(HTTPStatus.NOT_FOUND, "application/json", b'{"error":"not_found"}')
             return
         try:
@@ -122,12 +132,15 @@ class handler(BaseHTTPRequestHandler):
             payload = None
         init_data = payload.get("init_data") if isinstance(payload, dict) else None
         settings = get_settings()
-        admin_id = validate_init_data(
-            init_data,
-            settings.telegram_bot_token.get_secret_value(),
-            settings.admin_ids,
-        ) if isinstance(init_data, str) else None
-        if admin_id is None:
+        user_route = path.startswith("/api/user/")
+        user_id = (
+            validate_init_data_user(init_data, settings.telegram_bot_token.get_secret_value())
+            if user_route and isinstance(init_data, str)
+            else validate_init_data(init_data, settings.telegram_bot_token.get_secret_value(), settings.admin_ids)
+            if isinstance(init_data, str)
+            else None
+        )
+        if user_id is None:
             self._respond(HTTPStatus.UNAUTHORIZED, "application/json", b'{"error":"telegram_auth_required"}')
             return
 
@@ -136,13 +149,18 @@ class handler(BaseHTTPRequestHandler):
                 from app.webadmin import _load_dashboard
 
                 data = _load_dashboard(settings)
+            elif path == "/api/user/dashboard":
+                data = asyncio.run(dispatch_user_action(_services(), user_id, "dashboard.get", {}))
             else:
                 action = payload.get("action")
                 params = payload.get("params", {})
                 if not isinstance(action, str) or len(action) > 80 or not isinstance(params, dict):
                     self._respond(HTTPStatus.BAD_REQUEST, "application/json", b'{"error":"invalid_action"}')
                     return
-                data = asyncio.run(_dispatch_action(_services(), admin_id, action, params))
+                if user_route:
+                    data = asyncio.run(dispatch_user_action(_services(), user_id, action, params))
+                else:
+                    data = asyncio.run(_dispatch_action(_services(), user_id, action, params))
                 if action == "status.get" and isinstance(data, dict):
                     data.update({
                         "scheduler_running": None,
@@ -157,7 +175,7 @@ class handler(BaseHTTPRequestHandler):
             self._respond(HTTPStatus.BAD_REQUEST, "application/json; charset=utf-8", body)
         except Exception as exc:
             logger.error("Vercel Mini App action failed (%s)", type(exc).__name__)
-            self._respond(HTTPStatus.SERVICE_UNAVAILABLE, "application/json", b'{"error":"admin_action_unavailable"}')
+            self._respond(HTTPStatus.SERVICE_UNAVAILABLE, "application/json", b'{"error":"miniapp_action_unavailable"}')
 
     def _read_json_body(self) -> dict[str, object] | None:
         try:

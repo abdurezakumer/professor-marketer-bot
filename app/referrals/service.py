@@ -12,6 +12,12 @@ from app.database.client import SupabaseDatabase, result_one, result_rows
 from app.i18n import set_cached_language, translate
 from app.referrals.models import ReferralCampaignDraft, VerifiedPaymentEvent
 from app.referrals.payout_crypto import decrypt_payout_details, encrypt_payout_details, mask_payout_details
+from app.referrals.withdrawal_security import (
+    hash_withdrawal_password,
+    normalize_cbe_account_number,
+    validate_account_holder,
+    verify_withdrawal_password as check_withdrawal_password,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -223,6 +229,140 @@ class ReferralService:
             "p_telegram_user_id": telegram_user_id,
         }))
 
+    async def _payout_profile_record(self, telegram_user_id: int) -> dict[str, Any] | None:
+        return result_one(await self.db.execute(
+            self.db.client.table("referral_payout_profiles")
+            .select("telegram_user_id,payout_method,account_details_ciphertext,account_details_masked,withdrawal_password_salt,withdrawal_password_hash,password_locked_until")
+            .eq("telegram_user_id", telegram_user_id).limit(1)
+        ))
+
+    async def payout_profile(self, telegram_user_id: int) -> dict[str, Any] | None:
+        """Return only the fields the account owner may safely display."""
+        row = await self._payout_profile_record(telegram_user_id)
+        if not row:
+            return None
+        return {
+            "payout_method": "CBE",
+            "account_details_masked": str(row.get("account_details_masked") or ""),
+            "has_password": bool(row.get("withdrawal_password_hash")),
+        }
+
+    async def withdrawal_history_for_user(
+        self, telegram_user_id: int, page: int = 0, page_size: int = 10,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return safe withdrawal status fields for this user's own referral participants."""
+        participants = result_rows(await self.db.execute(
+            self.db.client.table("referral_participants").select("id")
+            .eq("telegram_user_id", telegram_user_id).limit(1000)
+        ))
+        participant_ids = [str(row["id"]) for row in participants if row.get("id")]
+        if not participant_ids:
+            return [], 0
+        bounded_page = max(0, min(int(page), 10_000))
+        bounded_size = max(1, min(int(page_size), 50))
+        result = await self.db.execute(
+            self.db.client.table("withdrawal_requests")
+            .select("id,requested_amount,currency,status,payout_method,payout_details_masked,created_at,updated_at,paid_at,rejection_reason", count="exact")
+            .in_("participant_id", participant_ids)
+            .order("created_at", desc=True)
+            .range(bounded_page * bounded_size, bounded_page * bounded_size + bounded_size - 1)
+        )
+        return result_rows(result), int(getattr(result, "count", 0) or 0)
+
+    async def save_cbe_payout_account(
+        self, telegram_user_id: int, account_holder: str, account_number: str,
+    ) -> dict[str, Any]:
+        holder = validate_account_holder(account_holder)
+        account = normalize_cbe_account_number(account_number)
+        try:
+            encrypted = encrypt_payout_details(
+                f"{holder} | {account}",
+                self.config.referral_payout_encryption_key.get_secret_value() or None,
+            )
+        except ValueError as exc:
+            if "REFERRAL_PAYOUT_ENCRYPTION_KEY" in str(exc):
+                logger.error("CBE payout encryption is not configured")
+                raise ValueError("Payout setup is temporarily unavailable. Please contact support.") from exc
+            raise
+        masked = mask_payout_details(account)
+        row = result_one(await self.db.rpc("save_referral_cbe_payout_account", {
+            "p_telegram_user_id": telegram_user_id,
+            "p_account_details_ciphertext": encrypted,
+            "p_account_details_masked": masked,
+        }))
+        if not row:
+            raise RuntimeError("The CBE payout account could not be saved.")
+        return {
+            "payout_method": "CBE",
+            "account_details_masked": str(row.get("account_details_masked") or masked),
+            "has_password": bool(row.get("has_password")),
+        }
+
+    async def _verify_payout_password(
+        self, telegram_user_id: int, profile: dict[str, Any], password: str,
+    ) -> None:
+        valid = check_withdrawal_password(
+            password,
+            str(profile.get("withdrawal_password_salt") or ""),
+            str(profile.get("withdrawal_password_hash") or ""),
+        )
+        result = result_one(await self.db.rpc("record_referral_withdrawal_password_attempt", {
+            "p_telegram_user_id": telegram_user_id,
+            "p_password_valid": valid,
+        })) or {}
+        outcome = str(result.get("outcome") or "")
+        if outcome == "LOCKED":
+            raise ValueError("Too many incorrect password attempts. Try again in 30 minutes.")
+        if not valid or outcome != "OK":
+            raise ValueError("Withdrawal password is incorrect.")
+
+    async def set_withdrawal_password(
+        self, telegram_user_id: int, new_password: str, current_password: str | None = None,
+    ) -> dict[str, Any]:
+        profile = await self._payout_profile_record(telegram_user_id)
+        if not profile:
+            raise ValueError("Register your CBE account before setting a withdrawal password.")
+        current_hash = str(profile.get("withdrawal_password_hash") or "")
+        if current_hash:
+            if not current_password:
+                raise ValueError("Enter your current withdrawal password to change it.")
+            await self._verify_payout_password(telegram_user_id, profile, current_password)
+        elif current_password:
+            raise ValueError("No withdrawal password is set yet. Enter a new password only.")
+
+        salt, password_hash = hash_withdrawal_password(new_password)
+        saved = await self.db.rpc("set_referral_withdrawal_password", {
+            "p_telegram_user_id": telegram_user_id,
+            "p_salt": salt,
+            "p_password_hash": password_hash,
+        })
+        if getattr(saved, "data", None) is not True:
+            value = getattr(saved, "data", None)
+            if not (isinstance(value, list) and value and value[0] is True):
+                raise RuntimeError("The withdrawal password was not saved.")
+        return {"has_password": True}
+
+    async def request_cbe_withdrawal(
+        self, participant_id: UUID, telegram_user_id: int, amount: Decimal, currency: str,
+        password: str, idempotency_key: UUID | None = None,
+    ) -> dict[str, Any]:
+        profile = await self._payout_profile_record(telegram_user_id)
+        if not profile or profile.get("payout_method") != "CBE":
+            raise ValueError("Register a CBE account before requesting a withdrawal.")
+        if not profile.get("withdrawal_password_hash"):
+            raise ValueError("Set a withdrawal password before requesting a withdrawal.")
+        await self._verify_payout_password(telegram_user_id, profile, password)
+        row = result_one(await self.db.rpc("request_cbe_referral_withdrawal", {
+            "p_participant_id": str(participant_id),
+            "p_telegram_user_id": telegram_user_id,
+            "p_amount": str(amount),
+            "p_currency": currency,
+            "p_idempotency_key": str(idempotency_key or uuid4()),
+        }))
+        if not row:
+            raise RuntimeError("The withdrawal request was not saved.")
+        return row
+
     async def ensure_service_commission_participant(self, telegram_user_id: int) -> dict[str, Any] | None:
         """Provision an automatic commission link when referral rewards are enabled."""
         if self.config.demo_mode:
@@ -325,31 +465,13 @@ class ReferralService:
         self, participant_id: UUID, telegram_user_id: int, amount: Decimal, currency: str, payout_method: str, payout_details: str,
         idempotency_key: UUID | None = None,
     ) -> dict[str, Any]:
-        self._require_rewards_enabled()
-        encrypted = encrypt_payout_details(payout_details, self.config.referral_payout_encryption_key.get_secret_value() or None)
-        masked = mask_payout_details(payout_details)
-        return await self.request_withdrawal_encrypted(
-            participant_id, telegram_user_id, amount, currency, payout_method, encrypted, masked, idempotency_key or uuid4(),
-        )
+        raise ValueError("Register a CBE account and use the password-protected withdrawal flow.")
 
     async def request_withdrawal_encrypted(
         self, participant_id: UUID, telegram_user_id: int, amount: Decimal, currency: str, payout_method: str,
         ciphertext: str, masked: str, idempotency_key: UUID,
     ) -> dict[str, Any]:
-        self._require_rewards_enabled()
-        row = result_one(await self.db.rpc("request_referral_withdrawal", {
-            "p_participant_id": str(participant_id),
-            "p_telegram_user_id": telegram_user_id,
-            "p_amount": str(amount),
-            "p_currency": currency,
-            "p_payout_method": payout_method[:60],
-            "p_payout_details_ciphertext": ciphertext,
-            "p_payout_details_masked": masked,
-            "p_idempotency_key": str(idempotency_key),
-        }))
-        if not row:
-            raise RuntimeError("The withdrawal request was not saved.")
-        return row
+        raise ValueError("Only the saved CBE account can be used for referral withdrawals.")
 
     async def withdrawals(self, status: str | None = None, page: int = 0, page_size: int = 6) -> list[dict[str, Any]]:
         query = self.db.client.table("withdrawal_requests").select(
@@ -400,7 +522,6 @@ class ReferralService:
     async def decide_withdrawal(
         self, withdrawal_id: UUID, decision: str, admin_id: int, *, reason: str | None = None, payment_reference: str | None = None,
     ) -> dict[str, Any]:
-        self._require_rewards_enabled()
         if decision not in {"APPROVE", "REJECT", "PAID"}:
             raise ValueError("Unsupported withdrawal action.")
         row = result_one(await self.db.rpc("decide_referral_withdrawal", {

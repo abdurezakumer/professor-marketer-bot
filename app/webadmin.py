@@ -29,19 +29,19 @@ from app.marketing.formatter import format_content
 from app.marketing.localization import create_amharic_version
 from app.marketing.reviewer import ContentReviewer
 from app.referrals.models import ReferralCampaignDraft
+from app.user_miniapp import USER_MINI_APP_HTML, dispatch_user_action
 
 logger = logging.getLogger("admin_miniapp")
 MAX_BODY_BYTES = 32768
 INIT_DATA_MAX_AGE_SECONDS = 60 * 60
 
 
-def validate_init_data(
+def validate_init_data_user(
     init_data: str,
     bot_token: str,
-    admin_ids: frozenset[int],
     now: int | None = None,
 ) -> int | None:
-    """Validate Telegram's signed Web App payload and return an allowlisted admin ID."""
+    """Validate a fresh Telegram signature and return the authenticated Telegram user ID."""
     if not init_data or len(init_data) > MAX_BODY_BYTES:
         return None
     try:
@@ -65,6 +65,17 @@ def validate_init_data(
         user_id = int(user["id"])
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         return None
+    return user_id if user_id > 0 else None
+
+
+def validate_init_data(
+    init_data: str,
+    bot_token: str,
+    admin_ids: frozenset[int],
+    now: int | None = None,
+) -> int | None:
+    """Validate Telegram's signed Web App payload and return an allowlisted admin ID."""
+    user_id = validate_init_data_user(init_data, bot_token, now)
     return user_id if user_id in admin_ids else None
 
 
@@ -223,7 +234,7 @@ async def _dispatch_action(services: dict[str, object], admin_id: int, action: s
 
     if config.demo_mode and action in {
         "referrals.campaign_create", "referrals.campaign_update", "referrals.campaign_status",
-        "referrals.campaign_promote", "referrals.reward_approve", "referrals.withdrawal_decide",
+        "referrals.campaign_promote", "referrals.reward_approve",
         "wallet.discount_create",
     }:
         raise ValueError("Financial actions are disabled in this free personal demo.")
@@ -782,6 +793,16 @@ class MiniAppRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path = urlsplit(self.path).path
+        if path in {"/user", "/user/"}:
+            nonce = secrets.token_urlsafe(18)
+            body = USER_MINI_APP_HTML.replace("__NONCE__", nonce).encode("utf-8")
+            self._headers(HTTPStatus.OK, "text/html; charset=utf-8", body, nonce)
+            return
+        if path in {"/admin", "/admin/"}:
+            nonce = secrets.token_urlsafe(18)
+            body = _ADMIN_HTML.replace("__NONCE__", nonce).encode("utf-8")
+            self._headers(HTTPStatus.OK, "text/html; charset=utf-8", body, nonce)
+            return
         if path in {"/", "/admin", "/admin/", "/login"}:
             nonce = secrets.token_urlsafe(18)
             body = _HTML.replace("__NONCE__", nonce).encode("utf-8")
@@ -794,7 +815,10 @@ class MiniAppRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlsplit(self.path).path
-        if path not in {"/api/admin/dashboard", "/api/admin/action"}:
+        if path not in {
+            "/api/admin/dashboard", "/api/admin/action",
+            "/api/user/dashboard", "/api/user/action",
+        }:
             self._headers(HTTPStatus.NOT_FOUND, "application/json", b'{"error":"not_found"}')
             return
         try:
@@ -809,32 +833,40 @@ class MiniAppRequestHandler(BaseHTTPRequestHandler):
             init_data = body.get("init_data") if isinstance(body, dict) else None
         except (json.JSONDecodeError, UnicodeDecodeError):
             init_data = None
-        admin_id = validate_init_data(
-            init_data,
-            self.settings.telegram_bot_token.get_secret_value(),
-            self.settings.admin_ids,
-        ) if isinstance(init_data, str) else None
-        if admin_id is None:
+        user_route = path.startswith("/api/user/")
+        user_id = (
+            validate_init_data_user(init_data, self.settings.telegram_bot_token.get_secret_value())
+            if user_route and isinstance(init_data, str)
+            else validate_init_data(init_data, self.settings.telegram_bot_token.get_secret_value(), self.settings.admin_ids)
+            if isinstance(init_data, str)
+            else None
+        )
+        if user_id is None:
             self._headers(HTTPStatus.UNAUTHORIZED, "application/json", b'{"error":"telegram_auth_required"}')
             return
         try:
             if path == "/api/admin/dashboard":
                 data = _load_dashboard(self.settings)
+            elif path == "/api/user/dashboard":
+                data = asyncio.run(dispatch_user_action(self.server.services, user_id, "dashboard.get", {}))  # type: ignore[attr-defined]
             else:
                 action = body.get("action")
                 params = body.get("params", {})
                 if not isinstance(action, str) or len(action) > 80 or not isinstance(params, dict):
                     self._headers(HTTPStatus.BAD_REQUEST, "application/json", b'{"error":"invalid_action"}')
                     return
-                data = asyncio.run(_dispatch_action(self.server.services, admin_id, action, params))  # type: ignore[attr-defined]
+                if user_route:
+                    data = asyncio.run(dispatch_user_action(self.server.services, user_id, action, params))  # type: ignore[attr-defined]
+                else:
+                    data = asyncio.run(_dispatch_action(self.server.services, user_id, action, params))  # type: ignore[attr-defined]
             payload = json.dumps(data, ensure_ascii=False, default=str, separators=(",", ":")).encode("utf-8")
             self._headers(HTTPStatus.OK, "application/json; charset=utf-8", payload)
         except ValueError as exc:
             payload = json.dumps({"error": str(exc)[:500]}, ensure_ascii=False).encode("utf-8")
             self._headers(HTTPStatus.BAD_REQUEST, "application/json; charset=utf-8", payload)
         except Exception as exc:
-            logger.error("Mini App administrator action failed (%s)", type(exc).__name__)
-            self._headers(HTTPStatus.SERVICE_UNAVAILABLE, "application/json", b'{"error":"admin_action_unavailable"}')
+            logger.error("Mini App action failed (%s)", type(exc).__name__)
+            self._headers(HTTPStatus.SERVICE_UNAVAILABLE, "application/json", b'{"error":"miniapp_action_unavailable"}')
 
     def log_message(self, format: str, *args: object) -> None:
         logger.info("Telegram Mini App request from %s", self.client_address[0])
